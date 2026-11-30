@@ -1,9 +1,4 @@
 import {
-  CREDIT_NOTE_SETTLEMENT_LIMITS,
-  isCreditNoteSettlementEnabled,
-} from '@/modules/cash/credit-note-settlement/credit-note-settlement.constants';
-import { CreditNoteSettlementService } from '@/modules/cash/credit-note-settlement/credit-note-settlement.service';
-import {
   BadRequestException,
   Body,
   Controller,
@@ -15,6 +10,8 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  StreamableFile,
   UnauthorizedException,
   UseInterceptors,
 } from '@nestjs/common';
@@ -26,6 +23,8 @@ import {
   ApiConsumes,
   ApiOperation,
 } from '@nestjs/swagger';
+
+import type { Response } from 'express';
 
 import { requireCompanyCode } from '@/common/company/company-code';
 import { ExcelFile } from '@/common/decorators';
@@ -40,6 +39,11 @@ import {
   PostCashBatchToDFOCommand,
 } from '@/modules/cash/commands';
 import {
+  CREDIT_NOTE_SETTLEMENT_LIMITS,
+  isCreditNoteSettlementEnabled,
+} from '@/modules/cash/credit-note-settlement/credit-note-settlement.constants';
+import { CreditNoteSettlementService } from '@/modules/cash/credit-note-settlement/credit-note-settlement.service';
+import {
   CashInFreightDocDto,
   CashInTruckingDocDto,
   CashInShiplinkDocDto,
@@ -53,6 +57,11 @@ import {
   VendorPaymentSettlementImportResponse,
   VendorPaymentSettlementImportService,
 } from '@/modules/cash/services/vendor-payment-settlement-import.service';
+import {
+  buildYardInvoiceCollectionsGuide,
+  buildYardInvoiceCollectionsTemplate,
+  YARD_COLLECTIONS_TEMPLATE_VERSION,
+} from '@/modules/cash/yard-invoice/yard-invoice-collections-template';
 import { isShiplinkInvoiceUploadEnabled } from '@/modules/cash/yard-invoice/yard-invoice-flow';
 import { isYardInvoiceUploadEnabled } from '@/modules/cash/yard-invoice/yard-invoice-preview.service';
 import {
@@ -267,6 +276,44 @@ export class CashController {
     return this.commandBus.execute(
       new ProcessCashInYardCommand(file.buffer, companyId),
     );
+  }
+
+  /**
+   * Collections template: the eight-column file of the invoice-driven Yard Cash In upload,
+   * with header hints. Static; it does not depend on the upload feature flag.
+   */
+  @Get('CashIn-Collections-Template')
+  @ApiOperation({
+    summary: 'Download the collections template (.xlsx, eight columns)',
+  })
+  public async downloadCollectionsTemplate(
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const buffer = await buildYardInvoiceCollectionsTemplate();
+    res.setHeader(
+      'X-Template-Version',
+      String(YARD_COLLECTIONS_TEMPLATE_VERSION),
+    );
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="MAS-Collections-Template-v${YARD_COLLECTIONS_TEMPLATE_VERSION}.xlsx"`,
+      length: buffer.length,
+    });
+  }
+
+  @Get('CashIn-Collections-Guide')
+  @ApiOperation({ summary: 'Download the collections guide (Markdown)' })
+  public downloadCollectionsGuide(@Res({ passthrough: true }) res: Response) {
+    const text = Buffer.from(buildYardInvoiceCollectionsGuide(), 'utf8');
+    res.setHeader(
+      'X-Template-Version',
+      String(YARD_COLLECTIONS_TEMPLATE_VERSION),
+    );
+    return new StreamableFile(text, {
+      type: 'text/markdown; charset=utf-8',
+      disposition: `attachment; filename="MAS-Collections-Guide-v${YARD_COLLECTIONS_TEMPLATE_VERSION}.md"`,
+      length: text.length,
+    });
   }
 
   /**

@@ -18,3 +18,4 @@ export * from './sync-payment-terms.command';
 export * from './sync-tax-item-group-headings.command';
 export * from './sync-vendors.command';
 export * from './create-customer-from-missing-data.command';
+export * from './create-mas-customers-for-batch.command';

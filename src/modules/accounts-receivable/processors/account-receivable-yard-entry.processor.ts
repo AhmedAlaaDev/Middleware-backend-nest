@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import { COMPANY_CODES } from '@/common/company/company-code';
 import {
   YARD_BILLING_CLASSIFICATION_MAP,
   YARD_CHARGE_DESCRIPTION_GROUP_MAP,
@@ -8,6 +9,15 @@ import {
   YARD_LOCATION_MAP,
   YARD_SHIPPING_LINE_GROUP_MAP,
 } from '@/modules/accounts-receivable/constants/account-receivable-yard.constants';
+import {
+  applyMasArYardOverlay,
+  type MasArYardOverlay,
+} from '@/modules/accounts-receivable/mas-yard/mas-ar-yard.config';
+import { MasArYardConfigProvider } from '@/modules/accounts-receivable/mas-yard/mas-ar-yard.config.provider';
+import {
+  resolveMasArYardRow,
+  type MasArYardResolution,
+} from '@/modules/accounts-receivable/mas-yard/mas-ar-yard.resolver';
 import {
   AccountReceivableYardFileModel,
   DynAccountReceivableLineModel,
@@ -63,6 +73,28 @@ type YardMapping = {
   defaultDimension: string;
   finTag: string;
   dimensions: EntryDimensionsModel;
+  /** Company profiles set these; the legacy profile leaves them to the defaults. */
+  postingProfile?: string;
+  termsOfPayment?: string;
+};
+
+/** Dimension values the legacy (M-P) profile writes on every line. */
+type YardDimensionConstants = {
+  activityName: string;
+  businessUnit: string;
+  salesMan: string;
+  coordinatorMan: string;
+  freightType: string;
+  direction: string;
+};
+
+const LEGACY_DIMENSION_CONSTANTS: YardDimensionConstants = {
+  activityName: '024',
+  businessUnit: '002',
+  salesMan: '3171',
+  coordinatorMan: '3171',
+  freightType: 'Payable',
+  direction: 'Domestic',
 };
 
 @Injectable()
@@ -91,8 +123,20 @@ export class AccountReceivableYardEntryProcessor extends EntryProcessorBase {
   constructor(
     baseDeps: EntryProcessorBaseDependencies,
     private readonly customerInvoiceService: CustomerInvoiceService,
+    private readonly masConfig: MasArYardConfigProvider,
   ) {
     super({ dependencies: baseDeps });
+  }
+
+  /**
+   * The charge and shipping line mappings of the upload being processed (the MAS invoices
+   * template carries them). Set by the upload handler while it holds the processor lock
+   * for the company run, and cleared in a finally block, so one upload never sees another's.
+   */
+  private masOverlay: MasArYardOverlay | null = null;
+
+  public setMasOverlay(overlay: MasArYardOverlay | null): void {
+    this.masOverlay = overlay;
   }
 
   async formatAndEnrichAsync(
@@ -242,9 +286,11 @@ export class AccountReceivableYardEntryProcessor extends EntryProcessorBase {
     line.TermsOfPayment =
       context.termsOfPaymentByBillingClass.get(
         mapping.billingClassification.toLowerCase(),
-      ) ?? '';
+      ) ??
+      mapping.termsOfPayment ??
+      '';
     line.DirectDebitMandateId = '';
-    line.PostingProfile = 'Cust-PP';
+    line.PostingProfile = mapping.postingProfile ?? 'Cust-PP';
     line.EInvoiceAccountCode = '';
     line.EInvoiceIsLineSpecific = 'No';
     line.CurrencyCode = mapping.currencyCode;
@@ -269,6 +315,9 @@ export class AccountReceivableYardEntryProcessor extends EntryProcessorBase {
     context: YardLookupContext,
     line: DynAccountReceivableLineModel,
   ): YardMapping {
+    if (this.company === COMPANY_CODES.MAS) {
+      return this.resolveMasMapping(row, context, line);
+    }
     const isCreditRow = this.isCreditRow(row);
     const issueDate = this.resolveRequiredDate(
       row.IssueDate,
@@ -455,6 +504,7 @@ export class AccountReceivableYardEntryProcessor extends EntryProcessorBase {
     row: AccountReceivableYardFileModel,
     context: YardLookupContext,
     line: DynAccountReceivableLineModel,
+    customerName?: string,
   ): string {
     const taxNumber = this.normalizeTaxNumber(row['Tax No']);
     const customer = context.customerByTaxNumber.get(taxNumber);
@@ -471,6 +521,7 @@ export class AccountReceivableYardEntryProcessor extends EntryProcessorBase {
           missingValue: taxNumber,
           formDefaults: {
             TaxExemptNumber: taxNumber,
+            ...(customerName ? { Name: customerName } : {}),
           },
         });
       }
@@ -639,20 +690,149 @@ export class AccountReceivableYardEntryProcessor extends EntryProcessorBase {
     location: string;
     customerAccount: string;
     chargeType: string;
+    constants?: YardDimensionConstants;
   }): EntryDimensionsModel {
+    const constants = args.constants ?? LEGACY_DIMENSION_CONSTANTS;
     return {
       mainAccount: args.ledgerDimension,
       costCenter: args.costCenter,
-      activityName: '024',
-      businessUnit: '002',
+      activityName: constants.activityName,
+      businessUnit: constants.businessUnit,
       location: args.location,
       customer: args.customerAccount,
       subCustomer: args.customerAccount,
       chargeType: args.chargeType,
-      salesMan: '3171',
-      coordinatorMan: '3171',
-      freightType: 'Payable',
-      direction: 'Domestic',
+      salesMan: constants.salesMan,
+      coordinatorMan: constants.coordinatorMan,
+      freightType: constants.freightType,
+      direction: constants.direction,
+    };
+  }
+
+  /**
+   * MAS profile: every shipping line, location, charge, account, tax group, posting
+   * profile and dimension comes from the verified MAS configuration. A value that is
+   * not configured becomes a named error on the line; nothing falls back to the yard
+   * business constants.
+   */
+  private resolveMasMapping(
+    row: AccountReceivableYardFileModel,
+    context: YardLookupContext,
+    line: DynAccountReceivableLineModel,
+  ): YardMapping {
+    const base = this.masConfig.current().config;
+    const config = this.masOverlay
+      ? applyMasArYardOverlay(base, this.masOverlay)
+      : base;
+    const isCreditRow = this.isCreditRow(row);
+    const issueDate = this.resolveRequiredDate(
+      row.IssueDate,
+      'IssueDate',
+      line,
+    );
+    const dueDate = this.utilsService.toDate(row['Due Date']) ?? undefined;
+    const paymentDate =
+      this.utilsService.toDate(row['Payment Date']) ?? undefined;
+
+    const resolution: MasArYardResolution = resolveMasArYardRow(
+      {
+        source: this.cleanSourceText(row.source),
+        isCredit: isCreditRow,
+        invoiceNumber: this.cleanSourceText(row['Invoice No.']),
+        creditNumber: this.cleanSourceText(row['Crdt No.']),
+        shippingLine: this.cleanSourceText(row['Shipping Line']),
+        charge: this.cleanSourceText(row['Description of charges']),
+        vat: this.parseNumber(row.VAT),
+      },
+      config,
+    );
+    for (const error of resolution.errors) {
+      line.AddError(error.field, error.message);
+    }
+
+    // Billing data must exist in MAS D365 and be synced, as for the yard business.
+    const billingKey = this.billingCodeKey(
+      resolution.billingClassification,
+      resolution.billingCode,
+    );
+    if (
+      resolution.billingClassification &&
+      resolution.billingCode &&
+      !context.billingCodeKeys.has(billingKey)
+    ) {
+      line.AddError(
+        'BillingCode',
+        `Billing code ${resolution.billingCode} is not valid for ${resolution.billingClassification} in MAS (create it in D365 and sync billing data)`,
+      );
+    }
+
+    const termsOfPayment =
+      (resolution.billingClassification
+        ? context.termsOfPaymentByBillingClass.get(
+            resolution.billingClassification.toLowerCase(),
+          )
+        : undefined) ?? resolution.termsOfPayment;
+    if (!termsOfPayment) {
+      line.AddError(
+        'TermsOfPayment',
+        'No terms of payment: the billing classification has none and none is configured (termsOfPayment)',
+      );
+    }
+
+    const customerAccount = this.resolveCustomerAccount(
+      row,
+      context,
+      line,
+      this.cleanSourceText(row['Bill to Party']),
+    );
+    const chargeType = resolution.item
+      ? this.resolveChargeType(resolution.item, context, line)
+      : '';
+    if (resolution.account) {
+      this.validateMainAccount(resolution.account, isCreditRow, context, line);
+    }
+
+    const dimensions = this.buildDimensions({
+      ledgerDimension: resolution.account,
+      costCenter: resolution.costCenter,
+      location: resolution.location,
+      customerAccount,
+      chargeType,
+      constants: {
+        activityName: resolution.dimensions.activityName ?? '',
+        businessUnit: resolution.dimensions.businessUnit ?? '',
+        salesMan: resolution.dimensions.salesMan ?? '',
+        coordinatorMan: resolution.dimensions.coordinatorMan ?? '',
+        freightType: resolution.dimensions.freightType ?? '',
+        direction: resolution.dimensions.direction ?? '',
+      },
+    });
+
+    return {
+      sourceId: String(row.UniqueId ?? ''),
+      isCreditRow,
+      freeTextNumber: resolution.freeTextNumber,
+      issueDate,
+      dueDate,
+      paymentDate,
+      shippingLineGrouping: resolution.shippingLineGroup,
+      itemGrouping: resolution.item,
+      mergedItem: resolution.item,
+      costCenter: resolution.costCenter,
+      billingClassification: resolution.billingClassification,
+      billingCode: resolution.billingCode,
+      customerAccount,
+      chargeType,
+      ledgerDimension: resolution.account,
+      salesTaxGroup: resolution.salesTaxGroup,
+      salesTaxItemGroup: resolution.salesTaxItemGroup,
+      amount: this.parseNumber(row.TOTAL) * (isCreditRow ? -1 : 1),
+      currencyCode: this.cleanSourceText(row.Curr),
+      defaultDimension: this.utilsService.toDimensionString(dimensions),
+      finTag: this.buildFinTag(row, issueDate, paymentDate),
+      dimensions,
+      postingProfile: resolution.postingProfile,
+      termsOfPayment,
     };
   }
 

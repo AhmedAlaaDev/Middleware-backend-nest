@@ -1,0 +1,39 @@
+{
+  "companyId": "mas",
+  "locationBySource": {
+    "Elmas Yard": "005"
+  },
+  "dimensions": {
+    "activityName": "024",
+    "businessUnit": "002",
+    "salesMan": null,
+    "coordinatorMan": null,
+    "freightType": null,
+    "direction": null
+  },
+  "charges": {},
+  "shippingLines": {},
+  "taxable": {
+    "salesTaxGroup": "TAX",
+    "salesTaxItemGroup": "Tax 14"
+  },
+  "nonTaxable": {
+    "salesTaxGroup": "NONTAXABLE",
+    "salesTaxItemGroup": "NONTAXABLE"
+  },
+  "postingProfile": "Customer",
+  "termsOfPayment": "Cash",
+  "creditNoteAccount": null,
+  "invoiceSuffix": "YD",
+  "creditNoteSuffix": "YD-CN",
+  "customerDefaults": {
+    "customerGroupId": "DomesticC",
+    "salesTaxGroup": "TAX",
+    "paymentTerms": "Cash",
+    "partyType": "Organization",
+    "isSalesTaxIncludedInPrices": "No",
+    "addressCountryRegionId": "EGY",
+    "salesCurrencyCode": "EGP",
+    "accountPrefix": ""
+  }
+}

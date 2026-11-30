@@ -1,13 +1,23 @@
 import {
   Body,
   Controller,
+  Get,
   Post,
+  Res,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { CommandBus } from '@nestjs/cqrs';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiBody, ApiConsumes } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+} from '@nestjs/swagger';
+
+import type { Response } from 'express';
 
 import { ExcelFilePipe } from '@/common/pipes';
 import {
@@ -24,6 +34,11 @@ import {
   ARTruckingDto,
   PostToDFODto,
 } from '@/modules/accounts-receivable/dtos';
+import {
+  buildMasInvoicesGuide,
+  buildMasInvoicesTemplate,
+} from '@/modules/accounts-receivable/mas-yard/mas-invoices-template';
+import { MAS_INVOICES_TEMPLATE_VERSION } from '@/modules/accounts-receivable/mas-yard/mas-invoices-template.constants';
 
 /**
  * Data Migration - Account Receivable
@@ -127,6 +142,38 @@ export class AccountsReceivableController {
     );
 
     return result;
+  }
+
+  /**
+   * MAS yard invoices template (Invoices, Charges, Shipping Lines). Upload it to
+   * Yard-Document with companyId "mas".
+   */
+  @Get('MAS-Invoices-Template')
+  @ApiOperation({
+    summary: 'Download the MAS yard invoices template (.xlsx, version 1)',
+  })
+  public async downloadMasInvoicesTemplate(
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const buffer = await buildMasInvoicesTemplate();
+    res.setHeader('X-Template-Version', String(MAS_INVOICES_TEMPLATE_VERSION));
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="MAS-Invoices-Template-v${MAS_INVOICES_TEMPLATE_VERSION}.xlsx"`,
+      length: buffer.length,
+    });
+  }
+
+  @Get('MAS-Invoices-Guide')
+  @ApiOperation({ summary: 'Download the MAS yard invoices guide (Markdown)' })
+  public downloadMasInvoicesGuide(@Res({ passthrough: true }) res: Response) {
+    const text = Buffer.from(buildMasInvoicesGuide(), 'utf8');
+    res.setHeader('X-Template-Version', String(MAS_INVOICES_TEMPLATE_VERSION));
+    return new StreamableFile(text, {
+      type: 'text/markdown; charset=utf-8',
+      disposition: `attachment; filename="MAS-Invoices-Guide-v${MAS_INVOICES_TEMPLATE_VERSION}.md"`,
+      length: text.length,
+    });
   }
 
   /**

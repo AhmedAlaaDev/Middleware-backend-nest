@@ -24,3 +24,4 @@ export * from './sync-tax-item-group-headings.dto';
 export * from './sync-status.dto';
 export * from './sync-vendors.dto';
 export * from './create-customer.dto';
+export * from './create-mas-customers-for-batch.dto';

@@ -2,6 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 import { MongooseModule } from '@nestjs/mongoose';
 
+import { MasArYardConfigProvider } from '@/modules/accounts-receivable/mas-yard/mas-ar-yard.config.provider';
 import { D365FOModule } from '@/modules/d365fo/d365fo.module';
 import { DataBatchModule } from '@/modules/data-batch/data-batch.module';
 import {
@@ -25,6 +26,7 @@ import {
   SyncTaxItemGroupHeadingsHandler,
   SyncVendorsHandler,
   CreateCustomerFromMissingDataHandler,
+  CreateMasCustomersForBatchHandler,
 } from '@/modules/master-data/commands/handlers';
 import { MasterDataController } from '@/modules/master-data/master-data.controller';
 import {
@@ -133,6 +135,7 @@ const CommandHandlers = [
   SyncTaxItemGroupHeadingsHandler,
   SyncLedgersHandler,
   CreateCustomerFromMissingDataHandler,
+  CreateMasCustomersForBatchHandler,
 ];
 
 const QueryHandlers = [
@@ -194,6 +197,7 @@ const QueryHandlers = [
     TaxGroupService,
     MasterDataService,
     InlineCustomerCreationService,
+    MasArYardConfigProvider,
     { provide: VendorRepository, useClass: VendorMongoRepository },
     { provide: CustomerRepository, useClass: CustomerMongoRepository },
     { provide: MainAccountRepository, useClass: MainAccountMongoRepository },

@@ -26,6 +26,8 @@ import {
   CreateSyncVendorsJobCommand,
   SaveAccountMappingsCommand,
   CreateCustomerFromMissingDataCommand,
+  CreateMasCustomersForBatchCommand,
+  type CreateMasCustomersForBatchResult,
 } from '@/modules/master-data/commands';
 import {
   LEGACY_COMPANY_CODE,
@@ -57,6 +59,7 @@ import {
   SyncStatusDto,
   SyncVendorsDto,
   CreateCustomerDto,
+  CreateMasCustomersForBatchDto,
 } from '@/modules/master-data/dtos';
 import {
   IAccountCustomerInvoiceMapping,
@@ -163,6 +166,30 @@ export class MasterDataController {
   ): Promise<ICreateCustomerFromMissingDataResult> {
     return this.commandBus.execute(
       new CreateCustomerFromMissingDataCommand(missingDataId, dto),
+    );
+  }
+
+  /**
+   * Create the missing customers of a MAS batch from the verified MAS defaults.
+   * Use dryRun first: it lists the accounts and names and creates nothing.
+   */
+  @Post('customers/mas/create-missing/:batchId')
+  @HttpCode(HttpStatus.OK)
+  @ApiBody({ type: CreateMasCustomersForBatchDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Created, failed and remaining counts for this call',
+  })
+  public createMasCustomersForBatchAsync(
+    @Param('batchId') batchId: string,
+    @Body() dto: CreateMasCustomersForBatchDto,
+  ): Promise<CreateMasCustomersForBatchResult> {
+    return this.commandBus.execute(
+      new CreateMasCustomersForBatchCommand(
+        batchId,
+        dto.maxCount ?? 25,
+        dto.dryRun ?? false,
+      ),
     );
   }
 

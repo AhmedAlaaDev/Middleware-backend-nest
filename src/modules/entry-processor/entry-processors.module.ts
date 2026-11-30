@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 
+import { MasArYardConfigProvider } from '@/modules/accounts-receivable/mas-yard/mas-ar-yard.config.provider';
 import {
   AccountReceivableFreightEntryProcessor,
   AccountReceivableFreightCreditNoteEntryProcessor,
@@ -70,6 +71,7 @@ const EntryProcessors = [
   providers: [
     EntryProcessorUtilsService,
     CashOutExchangeRateService,
+    MasArYardConfigProvider,
     EntryProcessorBaseDependencies,
     EntryProcessorFactory,
     ...EntryProcessors,
