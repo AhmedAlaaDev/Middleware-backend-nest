@@ -6,10 +6,10 @@
   "dimensions": {
     "activityName": "024",
     "businessUnit": "002",
-    "salesMan": null,
-    "coordinatorMan": null,
-    "freightType": null,
-    "direction": null
+    "salesMan": "3171",
+    "coordinatorMan": "3171",
+    "freightType": "Payable",
+    "direction": "Domestic"
   },
   "charges": {},
   "shippingLines": {},
@@ -23,7 +23,7 @@
   },
   "postingProfile": "Customer",
   "termsOfPayment": "Cash",
-  "creditNoteAccount": null,
+  "creditNoteAccount": "417901",
   "invoiceSuffix": "YD",
   "creditNoteSuffix": "YD-CN",
   "customerDefaults": {
