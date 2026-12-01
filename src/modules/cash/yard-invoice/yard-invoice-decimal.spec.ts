@@ -28,6 +28,17 @@ describe('yard-invoice-decimal', () => {
     expect(() => numericValueToMicro(1e-7)).toThrow(/exponent/);
   });
 
+  it('snaps float representation noise on numeric cells to the money scale', () => {
+    // A cell showing 2979.98 can be stored as 2979.9799999999996.
+    expect(numericValueToMicro(2979.9799999999996)).toBe(2979980000n);
+    expect(numericValueToMicro(0.1 + 0.2)).toBe(300000n);
+  });
+
+  it('still rejects genuine amounts with more than six decimals', () => {
+    expect(() => numericValueToMicro(1.2345678)).toThrow(/decimal places/);
+    expect(() => numericValueToMicro(2979.9799999)).toThrow(/decimal places/);
+  });
+
   it('formats with at least two decimals and no trailing noise', () => {
     expect(microToString(1350000100n)).toBe('1350.0001');
     expect(microToString(1500000n)).toBe('1.50');

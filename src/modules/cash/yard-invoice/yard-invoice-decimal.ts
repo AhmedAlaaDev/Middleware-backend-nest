@@ -42,8 +42,30 @@ export function parseDecimalToMicro(input: string): Micro {
 }
 
 /**
+ * Relative size of the error a binary float can carry from an arithmetic
+ * result (e.g. 2979.98 stored as 2979.9799999999996). Far below any real
+ * money difference, so only representation noise is removed.
+ */
+const FLOAT_NOISE_RELATIVE_TOLERANCE = 1e-12;
+
+/**
+ * Returns the value rounded to the money scale when it is within float noise
+ * of that rounded value; otherwise returns it unchanged. A genuine amount with
+ * more than six decimals is far outside the tolerance and is still rejected.
+ */
+function snapBinaryFloatNoise(value: number): number {
+  const factor = 10 ** SCALE;
+  const rounded = Math.round(value * factor) / factor;
+  const noise = Math.abs(value - rounded);
+  return noise > 0 && noise <= Math.abs(value) * FLOAT_NOISE_RELATIVE_TOLERANCE
+    ? rounded
+    : value;
+}
+
+/**
  * Converts a numeric cell value to micro units without going through a
- * binary float sum. Numbers in exponent notation are rejected.
+ * binary float sum. Float representation noise is snapped to the money scale
+ * first; numbers in exponent notation are rejected.
  */
 export function numericValueToMicro(value: unknown): Micro {
   if (typeof value === 'bigint') {
@@ -53,7 +75,7 @@ export function numericValueToMicro(value: unknown): Micro {
     if (!Number.isFinite(value)) {
       throw new YardInvoiceDecimalError('amount is not a finite number');
     }
-    const text = String(value);
+    const text = String(snapBinaryFloatNoise(value));
     if (/e/i.test(text)) {
       throw new YardInvoiceDecimalError(
         'amount is in exponent notation; store it as plain text',
