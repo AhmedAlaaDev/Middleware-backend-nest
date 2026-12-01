@@ -104,6 +104,7 @@ describe('MAS invoices template', () => {
       'Invoices',
       'Charges',
       'Shipping Lines',
+      'Line Billing Codes',
       'How to use',
     ]);
     expect(buildMasInvoicesGuide()).toContain('## Invoices columns');
@@ -115,7 +116,11 @@ describe('MAS invoices template', () => {
     );
     expect(parsed.rows).toEqual([]);
     expect(parsed.issues).toEqual([]);
-    expect(parsed.overlay).toEqual({ charges: {}, shippingLines: {} });
+    expect(parsed.overlay).toEqual({
+      charges: {},
+      shippingLines: {},
+      lineBillingCodes: {},
+    });
   });
 
   it('turns an invoice row into the AR Yard layout', async () => {

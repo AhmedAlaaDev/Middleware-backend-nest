@@ -76,6 +76,12 @@ export interface MasArYardConfig {
   charges: Record<string, MasArYardChargeMapping>;
   /** Keyed by the normalized "Shipping Line". */
   shippingLines: Record<string, MasArYardShippingLineMapping>;
+  /**
+   * Billing code of one charge on one shipping line, when that line uses its own code
+   * (for example Habag Lloyd). Keyed "<shipping line>|<charge>" (see masLineBillingKey).
+   * Takes precedence over the charge's billingCode for that line.
+   */
+  lineBillingCodes?: Record<string, string>;
   /** Used when the row carries VAT. */
   taxable: MasArYardTaxSetting | null;
   /** Used when the row carries no VAT. */
@@ -103,6 +109,19 @@ export class MasArYardConfigError extends Error {}
 export interface MasArYardOverlay {
   charges: Record<string, MasArYardChargeMapping>;
   shippingLines: Record<string, MasArYardShippingLineMapping>;
+  /** Billing code of one charge on one shipping line, keyed by masLineBillingKey. */
+  lineBillingCodes?: Record<string, string>;
+}
+
+/**
+ * Key of a line-specific billing code: the normalized shipping line and charge, joined.
+ * Used for the Line Billing Codes sheet and the optional config key lineBillingCodes.
+ */
+export function masLineBillingKey(
+  shippingLine: unknown,
+  charge: unknown,
+): string {
+  return `${normalizeMasArKey(shippingLine)}|${normalizeMasArKey(charge)}`;
 }
 
 export function applyMasArYardOverlay(
@@ -113,6 +132,10 @@ export function applyMasArYardOverlay(
     ...config,
     charges: { ...config.charges, ...overlay.charges },
     shippingLines: { ...config.shippingLines, ...overlay.shippingLines },
+    lineBillingCodes: {
+      ...(config.lineBillingCodes ?? {}),
+      ...(overlay.lineBillingCodes ?? {}),
+    },
   };
 }
 
@@ -222,6 +245,25 @@ function requiredText(value: unknown, key: string): string {
   return text;
 }
 
+/** lineBillingCodes: "<shipping line>|<charge>" to billing code. Keys are normalized. */
+function parseLineBillingCodes(value: unknown): Record<string, string> {
+  const raw = objectOf(value, 'lineBillingCodes');
+  const result: Record<string, string> = {};
+  for (const [key, code] of Object.entries(raw)) {
+    const parts = key.split('|');
+    if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) {
+      throw new MasArYardConfigError(
+        `MAS AR Yard configuration "lineBillingCodes.${key}" must be "<shipping line>|<charge>"`,
+      );
+    }
+    result[masLineBillingKey(parts[0], parts[1])] = requiredText(
+      code,
+      `lineBillingCodes.${key}`,
+    );
+  }
+  return result;
+}
+
 function taxSetting(value: unknown, key: string): MasArYardTaxSetting | null {
   if (value === undefined || value === null) return null;
   const raw = objectOf(value, key);
@@ -274,6 +316,7 @@ export function parseMasArYardConfig(input: unknown): MasArYardConfig {
 
   return {
     companyId: textOrNull(input.companyId, 'companyId') ?? base.companyId,
+    lineBillingCodes: parseLineBillingCodes(input.lineBillingCodes),
     locationBySource: Object.fromEntries(
       Object.entries(locations).map(([source, location]) => [
         normalizeMasArKey(source),

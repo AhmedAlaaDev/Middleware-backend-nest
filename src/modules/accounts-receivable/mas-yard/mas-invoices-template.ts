@@ -20,6 +20,11 @@ import {
   type MasChargeField,
   type MasInvoiceField,
   type MasShippingLineField,
+  MAS_LINE_BILLING_DISPLAY_HEADERS,
+  MAS_LINE_BILLING_FIELDS,
+  MAS_LINE_BILLING_REQUIRED_FIELDS,
+  MAS_LINE_BILLING_SHEET_NAME,
+  type MasLineBillingField,
 } from './mas-invoices-template.constants';
 
 const NAVY = 'FF1F3864';
@@ -444,6 +449,28 @@ function buildShippingLinesSheet(workbook: ExcelJS.Workbook): void {
   );
 }
 
+function buildLineBillingSheet(workbook: ExcelJS.Workbook): void {
+  const hints: Record<MasLineBillingField, string> = {
+    shippingLine: 'Name used on the Shipping Lines sheet.',
+    charge: 'Name used on the Charges sheet.',
+    billingCode:
+      "Billing code for this charge on this line, as created in MAS D365 and linked to the line's billing classification.",
+  };
+  lookupSheet<MasLineBillingField>(
+    workbook,
+    MAS_LINE_BILLING_SHEET_NAME,
+    'Line Billing Codes — a charge billed with its own code on one shipping line (maintained by finance)',
+    'Optional. Use a row only when a shipping line bills a charge with a different code from the Charges sheet (for example Habag Lloyd). Lines without a row use the Charges sheet code.',
+    MAS_LINE_BILLING_FIELDS.map((field) => ({
+      field,
+      header: MAS_LINE_BILLING_DISPLAY_HEADERS[field],
+      width: field === 'billingCode' ? 18 : 24,
+      hint: hints[field],
+    })),
+    new Set(MAS_LINE_BILLING_REQUIRED_FIELDS),
+  );
+}
+
 const GUIDE_LINES: Array<[string, string]> = [
   ['What this file does', ''],
   [
@@ -523,6 +550,7 @@ export async function buildMasInvoicesTemplate(): Promise<Buffer> {
   buildInvoicesSheet(workbook);
   buildChargesSheet(workbook);
   buildShippingLinesSheet(workbook);
+  buildLineBillingSheet(workbook);
   buildGuideSheet(workbook);
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }

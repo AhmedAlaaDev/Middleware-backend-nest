@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 
 import {
+  masLineBillingKey,
   normalizeMasArKey,
   type MasArYardChargeMapping,
   type MasArYardOverlay,
@@ -19,6 +20,11 @@ import {
   MAS_INVOICES_MAX_HEADER_ROW,
   MAS_INVOICES_MAX_ROWS,
   MAS_INVOICES_SHEET_NAME,
+  MAS_LINE_BILLING_FIELDS,
+  MAS_LINE_BILLING_HEADERS,
+  MAS_LINE_BILLING_REQUIRED_FIELDS,
+  MAS_LINE_BILLING_SHEET_NAME,
+  type MasLineBillingField,
   MAS_SHIPPING_LINE_FIELDS,
   MAS_SHIPPING_LINE_HEADERS,
   MAS_SHIPPING_LINE_REQUIRED_FIELDS,
@@ -259,7 +265,11 @@ export async function parseMasInvoicesWorkbook(
   );
 
   const issues: MasInvoiceIssue[] = [];
-  const overlay: MasArYardOverlay = { charges: {}, shippingLines: {} };
+  const overlay: MasArYardOverlay = {
+    charges: {},
+    shippingLines: {},
+    lineBillingCodes: {},
+  };
 
   // --- Charges sheet ------------------------------------------------------
   const chargeRows = readSheet<MasChargeField>(
@@ -327,6 +337,44 @@ export async function parseMasInvoicesWorkbook(
         billingClassification: cellText(row.values.billingClassification),
       };
       overlay.shippingLines[key] = mapping;
+    }
+  }
+
+  // --- Line Billing Codes sheet (optional) ------------------------------------
+  const lineBillingSheet = workbook.getWorksheet(MAS_LINE_BILLING_SHEET_NAME);
+  if (lineBillingSheet) {
+    const lineRows = readSheet<MasLineBillingField>(
+      lineBillingSheet,
+      MAS_LINE_BILLING_FIELDS,
+      MAS_LINE_BILLING_HEADERS,
+      MAS_LINE_BILLING_REQUIRED_FIELDS,
+      1000,
+    ).rows;
+    for (const row of lineRows) {
+      const line = cellText(row.values.shippingLine);
+      const charge = cellText(row.values.charge);
+      const code = cellText(row.values.billingCode);
+      if (!line && !charge && !code) continue;
+      if (!line || !charge || !code) {
+        issues.push({
+          sheet: MAS_LINE_BILLING_SHEET_NAME,
+          row: row.sourceRow,
+          column: 'Billing Code',
+          message: 'shipping line, charge and billing code are all required',
+        });
+        continue;
+      }
+      const key = masLineBillingKey(line, charge);
+      if (overlay.lineBillingCodes?.[key]) {
+        issues.push({
+          sheet: MAS_LINE_BILLING_SHEET_NAME,
+          row: row.sourceRow,
+          column: 'Shipping Line',
+          message: `"${line}" with charge "${charge}" is listed more than once; keep one row`,
+        });
+        continue;
+      }
+      overlay.lineBillingCodes = { ...overlay.lineBillingCodes, [key]: code };
     }
   }
 

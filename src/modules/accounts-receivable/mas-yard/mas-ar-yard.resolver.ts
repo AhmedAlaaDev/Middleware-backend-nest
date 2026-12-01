@@ -1,4 +1,5 @@
 import {
+  masLineBillingKey,
   normalizeMasArKey,
   type MasArYardConfig,
   type MasArYardDimensions,
@@ -103,6 +104,12 @@ export function resolveMasArYardRow(
     }
   }
 
+  // A shipping line can bill a charge with its own code (for example Habag Lloyd).
+  const lineCode =
+    config.lineBillingCodes?.[
+      masLineBillingKey(input.shippingLine, input.charge)
+    ] ?? '';
+
   const charge = config.charges[normalizeMasArKey(input.charge)];
   if (!charge) {
     fail(
@@ -114,7 +121,7 @@ export function resolveMasArYardRow(
       [charge.item, 'revenue type'],
       [charge.revenueAccount, 'revenue account'],
       [charge.costCenter, 'cost center'],
-      [charge.billingCode, 'billing code'],
+      [lineCode || charge.billingCode, 'billing code'],
     ];
     for (const [value, label] of gaps) {
       if (!value) {
@@ -210,7 +217,7 @@ export function resolveMasArYardRow(
     item: charge?.item ?? '',
     account,
     costCenter: charge?.costCenter ?? '',
-    billingCode: charge?.billingCode ?? '',
+    billingCode: lineCode || (charge?.billingCode ?? ''),
     salesTaxGroup: tax?.salesTaxGroup ?? '',
     salesTaxItemGroup: tax?.salesTaxItemGroup ?? '',
     postingProfile: config.postingProfile ?? '',

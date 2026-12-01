@@ -149,3 +149,37 @@ export const MAS_SHIPPING_LINE_DISPLAY_HEADERS: Record<
   group: 'Group',
   billingClassification: 'Billing Classification',
 };
+
+/**
+ * Line Billing Codes sheet (optional, finance): the billing code of one charge on one
+ * shipping line when that line bills the charge with its own code. Without a row the
+ * charge's code on the Charges sheet applies to every line.
+ */
+export const MAS_LINE_BILLING_SHEET_NAME = 'Line Billing Codes';
+
+export const MAS_LINE_BILLING_HEADERS = {
+  shippingLine: ['SHIPPING LINE'],
+  charge: ['CHARGE'],
+  billingCode: ['BILLING CODE'],
+} as const;
+
+export type MasLineBillingField = keyof typeof MAS_LINE_BILLING_HEADERS;
+
+export const MAS_LINE_BILLING_FIELDS = Object.keys(
+  MAS_LINE_BILLING_HEADERS,
+) as MasLineBillingField[];
+
+export const MAS_LINE_BILLING_REQUIRED_FIELDS: MasLineBillingField[] = [
+  'shippingLine',
+  'charge',
+  'billingCode',
+];
+
+export const MAS_LINE_BILLING_DISPLAY_HEADERS: Record<
+  MasLineBillingField,
+  string
+> = {
+  shippingLine: 'Shipping Line',
+  charge: 'Charge',
+  billingCode: 'Billing Code',
+};
