@@ -74,13 +74,47 @@ export class FinancialDimensionValueMongoRepository implements FinancialDimensio
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
+  /**
+   * Stores dimension values per owner ('' shared, or a company code). The unique index
+   * is (key, value, owner), so the same value may exist once per owner.
+   *
+   * Rows written before owners existed have no legalEntityId field and are m-p only.
+   * When D365 reports a value as shared, that legacy row is adopted (its owner is set
+   * to '') instead of a second row being inserted. Company-owned values never adopt a
+   * legacy row: nothing proves a legacy row belongs to another company.
+   */
   async upsertMany(values: ICreateFinancialDimensionValue[]): Promise<void> {
-    const ops = values.map((v) => ({
+    const byIdentity = new Map<string, ICreateFinancialDimensionValue>();
+    for (const v of values) {
+      const owner = (v.legalEntityId ?? '').trim().toLowerCase();
+      byIdentity.set(
+        `${v.financialDimensionKey}\u0001${v.value}\u0001${owner}`,
+        {
+          ...v,
+          legalEntityId: owner,
+        },
+      );
+    }
+    const rows = [...byIdentity.values()];
+
+    for (const row of rows) {
+      if (row.legalEntityId !== '') continue;
+      await this.model.updateOne(
+        {
+          financialDimensionKey: row.financialDimensionKey,
+          value: row.value,
+          legalEntityId: null,
+        },
+        { $set: { legalEntityId: '' } },
+      );
+    }
+
+    const ops = rows.map((v) => ({
       updateOne: {
         filter: {
           financialDimensionKey: v.financialDimensionKey,
           value: v.value,
-          legalEntityId: v.legalEntityId ?? '',
+          legalEntityId: v.legalEntityId,
         },
         update: { $set: v },
         upsert: true,

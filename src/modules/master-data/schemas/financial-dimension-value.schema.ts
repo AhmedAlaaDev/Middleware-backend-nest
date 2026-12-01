@@ -41,7 +41,10 @@ export const FinancialDimensionValueSchema = SchemaFactory.createForClass(
   FinancialDimensionValue,
 );
 FinancialDimensionValueSchema.index({ financialDimensionKey: 1 });
+// Unique per owner: a shared value ('') and a company's value may share key and value.
+// Replaces the key+value index (financialDimensionKey_1_value_1), which the live database
+// still has until the migration in .docs/MAS_DIMENSION_INDEX_MIGRATION.md is run.
 FinancialDimensionValueSchema.index(
-  { financialDimensionKey: 1, value: 1 },
-  { unique: true },
+  { financialDimensionKey: 1, value: 1, legalEntityId: 1 },
+  { unique: true, name: 'financialDimensionKey_1_value_1_legalEntityId_1' },
 );
