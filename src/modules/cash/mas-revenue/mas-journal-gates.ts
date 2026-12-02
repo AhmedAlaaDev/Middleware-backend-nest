@@ -2,6 +2,7 @@ import {
   cashAccountIdOf,
   cashEffectOf,
   ledgerAccountOf,
+  toCashApiDefaultDimension,
 } from './mas-journal-line';
 import { MAS_REVENUE_COMPANY_ID } from './mas-revenue.constants';
 
@@ -202,6 +203,13 @@ export function getMasJournalBlockers(input: {
         `reporting exchange rate for ${date}: ${check.error ?? 'not available'}`,
       );
     }
+  }
+
+  // The petty-cash side needs its cost-center dimension (see buildMasJournalGlLines).
+  if (!toCashApiDefaultDimension(config.cashDefaultDimension ?? '')) {
+    blockers.push(
+      'cash default dimension is not set or has no CostCenter (the petty-cash account needs it; verify the string in D365)',
+    );
   }
 
   // The two environment checks that only a sandbox posting can settle.

@@ -2,6 +2,7 @@ import {
   accountingExchangeRateFor,
   type MasJournalLiveChecks,
 } from './mas-journal-gates';
+import { toCashApiDefaultDimension } from './mas-journal-line';
 import {
   buildTransactionText,
   minorToMajor,
@@ -37,7 +38,17 @@ export function buildMasJournalGlHeaderBody(
 export function buildMasJournalGlLines(
   receipts: readonly MasRevenueReceipt[],
   live: MasJournalLiveChecks,
+  cashDefaultDimension: string,
 ): MasRevenueGlLine[] {
+  // D365 requires the cost-center segment on the petty-cash side (125101 under the SPBS
+  // structure). The verified configuration supplies it; an unusable value is refused here.
+  const configuredCashDimension =
+    toCashApiDefaultDimension(cashDefaultDimension);
+  if (!configuredCashDimension) {
+    throw new MasRevenueError(
+      'the cash-side default dimension is not configured; D365 requires a CostCenter on the petty-cash account',
+    );
+  }
   return receipts.map((receipt) => {
     const line = receipt.journalLine;
     if (!line) {
@@ -73,6 +84,17 @@ export function buildMasJournalGlLines(
       invoiceNumber: '',
     });
     const amount = minorToMajor(receipt.totalMinor);
+    // The petty-cash side keeps the row's own dimension when it states one.
+    const cashSideDimension = (stated: string): string => {
+      if (!stated.trim()) return configuredCashDimension;
+      const converted = toCashApiDefaultDimension(stated);
+      if (!converted) {
+        throw new MasRevenueError(
+          `row ${receipt.sourceRow}: the cash-side default dimension "${stated}" has no CostCenter or too many segments`,
+        );
+      }
+      return converted;
+    };
 
     return {
       sourceRow: receipt.sourceRow,
@@ -87,8 +109,14 @@ export function buildMasJournalGlLines(
         creditAmount: line.side === 'credit' ? amount : 0,
         currency: receipt.currency,
         debitAmount: line.side === 'debit' ? amount : 0,
-        DEFAULTDIMENSIONDISPLAYVALUE: line.defaultDimension,
-        offsetDEFAULTDIMENSIONDISPLAYVALUE: line.offsetDefaultDimension,
+        DEFAULTDIMENSIONDISPLAYVALUE:
+          line.accountType === 'RCash'
+            ? cashSideDimension(line.defaultDimension)
+            : line.defaultDimension,
+        offsetDEFAULTDIMENSIONDISPLAYVALUE:
+          line.offsetAccountType === 'RCash'
+            ? cashSideDimension(line.offsetDefaultDimension)
+            : line.offsetDefaultDimension,
         FinTagStr: line.finTag,
         ISPREPAYMENT: 'No',
         ITEMWITHHOLDINGTAXGROUP: '',

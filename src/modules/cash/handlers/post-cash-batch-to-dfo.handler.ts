@@ -400,7 +400,11 @@ export class PostCashBatchToDFOHandler implements ICommandHandler<
           masRevenueJournalName: journalName,
         });
         const header = buildMasJournalGlHeaderBody(journalName, batchId);
-        const bodies = buildMasJournalGlLines(journalReceipts, live);
+        const bodies = buildMasJournalGlLines(
+          journalReceipts,
+          live,
+          config.cashDefaultDimension ?? '',
+        );
         return {
           route,
           header,

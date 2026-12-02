@@ -1,5 +1,10 @@
 import type { MasJournalLine, MasRevenueReceipt } from './mas-revenue.types';
 
+import {
+  CASH_API_DIMENSION_FIELDS,
+  normalizeCashCompositeDisplayValue,
+} from '@/modules/cash/policies/cash-dimension.policy';
+
 /**
  * Pure helpers for a template version 2 line. Which side holds the petty cash, and
  * whether cash goes in or out, is read from the row. It is never taken from a label.
@@ -13,6 +18,25 @@ export function cashAccountIdOf(line: MasJournalLine): string {
 /** The ledger composite on the row: the account on whichever side is Ledger. */
 export function ledgerAccountOf(line: MasJournalLine): string {
   return line.accountType === 'Ledger' ? line.account : line.offsetAccount;
+}
+
+/**
+ * A default dimension in the form the cash custom API takes: no main-account segment,
+ * CostCenter first, every segment present. D365 displays the same value with a leading
+ * empty main-account segment ("|2401|024|002|005|||"), which finance and the
+ * configuration may use, so that form is converted. Returns '' when the value is blank,
+ * has no CostCenter, or has more segments than the API knows.
+ */
+export function toCashApiDefaultDimension(value: string): string {
+  const segments = normalizeCashCompositeDisplayValue(value).split('|');
+  if (segments[0] === '') segments.shift();
+  const size = CASH_API_DIMENSION_FIELDS.length;
+  while (segments.length > size && segments[segments.length - 1] === '') {
+    segments.pop();
+  }
+  if (!segments[0] || segments.length > size) return '';
+  while (segments.length < size) segments.push('');
+  return segments.join('|');
 }
 
 export type MasCashEffect = 'in' | 'out';

@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import ExcelJS from 'exceljs';
 
 import { loadWorkbook } from './mas-journal-template.parser';
@@ -337,6 +339,7 @@ export function normalizeMasReceipts(
   }
 
   const receipts: MasRevenueReceipt[] = [];
+  const seenWithoutInvoice = new Map<string, number>();
   let rejected = 0;
   for (const row of parsed.receipts) {
     const rowIssues: MasRevenueRowIssue[] = [];
@@ -373,9 +376,7 @@ export function normalizeMasReceipts(
     if (!date.ok) issue('date', date.message, v.date);
 
     const invoice = textOf(v.invoiceNumber);
-    if (!invoice) {
-      issue('invoiceNumber', 'invoice number is required');
-    } else {
+    if (invoice) {
       if (invoice.length > MAS_REVENUE_LIMITS.maxInvoiceNumberLength) {
         issue(
           'invoiceNumber',
@@ -455,7 +456,33 @@ export function normalizeMasReceipts(
       );
     }
 
-    const text = customer && invoice ? `${customer} - ${invoice}` : '';
+    // No invoice number: the receipt is identified by its own content, so the same
+    // receipt uploaded twice is still recognised as a duplicate.
+    const invoiceKey =
+      invoice ??
+      noInvoiceKey({
+        date: date.ok ? date.iso : '',
+        customer,
+        cash,
+        revenueType: mapping?.revenueType ?? type,
+        total: total.ok ? total.minor : null,
+        container: textOf(v.containerNumber),
+        billOfLading: textOf(v.billOfLading),
+        seaLine: textOf(v.seaLine),
+      });
+    if (!invoice) {
+      const previous = seenWithoutInvoice.get(invoiceKey);
+      if (previous !== undefined) {
+        issue(
+          'invoiceNumber',
+          `this receipt is identical to row ${previous} (same date, customer, cash account, revenue type, amount and container); remove one of them`,
+        );
+      } else {
+        seenWithoutInvoice.set(invoiceKey, row.sourceRow);
+      }
+    }
+
+    const text = customer ? `${customer} - ${invoiceKey}` : '';
     if (text.length > MAS_REVENUE_LIMITS.maxTransactionTextLength) {
       issue(
         'customer',
@@ -490,7 +517,7 @@ export function normalizeMasReceipts(
     receipts.push({
       sourceSheet: parsed.sourceSheet,
       sourceRow: row.sourceRow,
-      invoiceNumber: invoice as string,
+      invoiceNumber: invoiceKey,
       transactionDate: (date as { ok: true; iso: string }).iso,
       currency: '',
       valueMinor: (value as { minor: number }).minor,
@@ -523,6 +550,14 @@ export function normalizeMasReceipts(
     },
     mappings,
   };
+}
+
+/** Stand-in invoice key for a receipt that has no invoice number: a hash of its content. */
+function noInvoiceKey(fields: Record<string, string | number | null>): string {
+  const hash = createHash('sha256')
+    .update(JSON.stringify(Object.entries(fields)))
+    .digest('hex');
+  return `NOINV-${hash.slice(0, 12).toUpperCase()}`;
 }
 
 function headerLabel(field: MasReceiptField): string {

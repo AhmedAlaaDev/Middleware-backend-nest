@@ -182,6 +182,7 @@ describe('MAS cash receipts template (version 3)', () => {
     const lines = buildMasJournalGlLines(
       resolveJournalCurrencies(receipts, [portSaid]),
       live,
+      '|2401|024|002|005',
     );
     expect(lines[0].body).toMatchObject({
       AccountNum: 'Port Said',
@@ -195,7 +196,7 @@ describe('MAS cash receipts template (version 3)', () => {
       TAXITEMGROUP: 'Tax 14',
       TaxGroup: '',
       PostingProfile: 'Cash',
-      DEFAULTDIMENSIONDISPLAYVALUE: '',
+      DEFAULTDIMENSIONDISPLAYVALUE: `2401|024|002|005${'|'.repeat(15)}`,
       TRANSACTIONTEXT: 'GIVAUDAN EGYPT - 1',
     });
     const errors = validateMasJournalGroups([

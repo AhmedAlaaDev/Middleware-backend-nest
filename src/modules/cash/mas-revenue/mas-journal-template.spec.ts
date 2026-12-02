@@ -5,7 +5,7 @@ import {
   type MasJournalLiveChecks,
 } from './mas-journal-gates';
 import { buildMasJournalGlLines } from './mas-journal-gl-body.builder';
-import { cashEffectOf } from './mas-journal-line';
+import { cashEffectOf, toCashApiDefaultDimension } from './mas-journal-line';
 import { validateMasJournalGroups } from './mas-journal-posting-validator';
 import {
   buildMasJournalTemplate,
@@ -86,6 +86,11 @@ const portSaid: MasRevenueCashAccountCheck = {
   currency: 'EGP',
   error: null,
 };
+/** The configured cash-side dimension (CostCenter 2401 under the SPBS structure). */
+const CASH_DIM = '|2401|024|002|005';
+/** The same dimension as the cash custom API takes it: CostCenter first, 19 segments. */
+const API_CASH_DIM = `2401|024|002|005${'|'.repeat(15)}`;
+
 const liveOk: MasJournalLiveChecks = {
   mainAccounts: [
     { key: '415701', exists: true, error: null },
@@ -236,7 +241,7 @@ describe('MAS journal-lines template (version 2)', () => {
     async function lines() {
       const { receipts } = await receiptsOf([RECEIPT, OFFSET_RECEIPT]);
       const resolved = resolveJournalCurrencies(receipts, [portSaid]);
-      return buildMasJournalGlLines(resolved, liveOk);
+      return buildMasJournalGlLines(resolved, liveOk, CASH_DIM);
     }
 
     it('builds the receipt with cash on the account side, as finance enters it', async () => {
@@ -265,18 +270,25 @@ describe('MAS journal-lines template (version 2)', () => {
         debitAmount: 0,
         creditAmount: 165,
         TAXITEMGROUP: 'NONTAXABLE',
-        offsetDEFAULTDIMENSIONDISPLAYVALUE: '|2401|024|002|005',
+        offsetDEFAULTDIMENSIONDISPLAYVALUE: API_CASH_DIM,
       });
     });
 
-    it('refuses to build without a reporting rate or a currency', async () => {
+    it('refuses to build without a reporting rate, a currency or a cash dimension', async () => {
       const { receipts } = await receiptsOf([RECEIPT]);
       const resolved = resolveJournalCurrencies(receipts, [portSaid]);
       expect(() =>
-        buildMasJournalGlLines(resolved, { ...liveOk, reportingRates: [] }),
+        buildMasJournalGlLines(
+          resolved,
+          { ...liveOk, reportingRates: [] },
+          CASH_DIM,
+        ),
       ).toThrow('no reporting exchange rate');
-      expect(() => buildMasJournalGlLines(receipts, liveOk)).toThrow(
+      expect(() => buildMasJournalGlLines(receipts, liveOk, CASH_DIM)).toThrow(
         'currency is not resolved',
+      );
+      expect(() => buildMasJournalGlLines(resolved, liveOk, '  ')).toThrow(
+        'cash-side default dimension is not configured',
       );
     });
 
@@ -325,8 +337,23 @@ describe('MAS journal-lines template (version 2)', () => {
   });
 });
 
+describe('toCashApiDefaultDimension', () => {
+  it('gives the API form from the D365 display form and from the API form', () => {
+    expect(toCashApiDefaultDimension(`${CASH_DIM}${'|'.repeat(15)}`)).toBe(
+      API_CASH_DIM,
+    );
+    expect(toCashApiDefaultDimension(CASH_DIM)).toBe(API_CASH_DIM);
+    expect(toCashApiDefaultDimension('2401|024|002|005')).toBe(API_CASH_DIM);
+  });
+
+  it('refuses a blank value or one without a CostCenter', () => {
+    expect(toCashApiDefaultDimension('')).toBe('');
+    expect(toCashApiDefaultDimension('||024|002')).toBe('');
+  });
+});
+
 describe('MAS journal: a copy of finance journal GL-GNL-0000000000271', () => {
-  it('reads, builds and validates the line exactly as finance entered it (no cash dimension)', async () => {
+  it('reads, builds and validates the line as finance entered it, with the configured cash dimension', async () => {
     const row271: Row = {
       JOURNALNAME: 'GL Journal',
       TRANSDATE: '2026-10-28',
@@ -344,13 +371,14 @@ describe('MAS journal: a copy of finance journal GL-GNL-0000000000271', () => {
     const [line] = buildMasJournalGlLines(
       resolveJournalCurrencies(receipts, [portSaid]),
       liveOk,
+      CASH_DIM,
     );
     expect(line.body).toMatchObject({
       AccountNum: 'Port Said',
       accountTypeStr: 'RCash',
       offsetAccountDisplayValue: '415701|2401|024|002|005',
       debitAmount: 1824,
-      DEFAULTDIMENSIONDISPLAYVALUE: '',
+      DEFAULTDIMENSIONDISPLAYVALUE: API_CASH_DIM,
       PostingProfile: 'Cash',
       TAXITEMGROUP: 'Tax 14',
       ExchangeRate: 100,
