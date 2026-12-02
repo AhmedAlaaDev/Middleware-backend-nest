@@ -44,7 +44,6 @@ export const MAS_RECEIPT_FIELDS = Object.keys(
 
 export const MAS_RECEIPT_REQUIRED_FIELDS: MasReceiptField[] = [
   'date',
-  'invoiceNumber',
   'customer',
   'revenueType',
   'cashAccount',
@@ -108,5 +107,5 @@ export const MAS_REVENUE_TYPE_DISPLAY_HEADERS: Record<
 };
 
 /** Rows of data the template is formatted and validated for. */
-export const MAS_RECEIPTS_TEMPLATE_ROWS = 500;
+export const MAS_RECEIPTS_TEMPLATE_ROWS = 2000;
 export const MAS_REVENUE_TYPES_TEMPLATE_ROWS = 50;

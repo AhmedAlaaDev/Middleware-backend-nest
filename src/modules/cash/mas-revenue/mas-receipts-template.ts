@@ -40,7 +40,7 @@ const RECEIPT_COLUMNS: Array<{
     field: 'invoiceNumber',
     width: 13,
     kind: 'text',
-    hint: 'Unique invoice number. The same invoice is never posted twice.',
+    hint: 'Invoice number, when the receipt has one. The same invoice is never posted twice.',
   },
   {
     field: 'customer',
@@ -121,10 +121,10 @@ const REVENUE_TYPE_COLUMNS: Array<{
 ];
 
 /**
- * The one mapping row backed by evidence: finance journal GL-GNL-0000000000271
- * (revenue type "In", yard gate fees). Finance adds the other types.
+ * The revenue types finance approved (Charges sheet). The journals built from them
+ * passed D365 validation. Finance maintains the sheet from here on.
  */
-const EVIDENCED_REVENUE_TYPES: Array<
+const APPROVED_REVENUE_TYPES: Array<
   Partial<Record<MasRevenueTypeField, string>>
 > = [
   {
@@ -134,7 +134,43 @@ const EVIDENCED_REVENUE_TYPES: Array<
     salesTaxGroup: '',
     postingProfile: 'Cash',
     journalName: 'GL Journal',
-    description: 'Yard gate fees (as on journal GL-GNL-0000000000271)',
+    description: 'Container In-Gate revenue',
+  },
+  {
+    revenueType: 'Out',
+    revenueAccount: '415701|2401|024|002|005',
+    itemSalesTaxGroup: 'Tax 14',
+    salesTaxGroup: '',
+    postingProfile: 'Cash',
+    journalName: 'GL Journal',
+    description: 'Container Out-Gate revenue (same account as In)',
+  },
+  {
+    revenueType: 'Shifting',
+    revenueAccount: '415103|2401|024|002|005',
+    itemSalesTaxGroup: 'Tax 14',
+    salesTaxGroup: '',
+    postingProfile: 'Cash',
+    journalName: 'GL Journal',
+    description: 'Shifting revenue',
+  },
+  {
+    revenueType: 'Repair',
+    revenueAccount: '415201|2401|024|002|005',
+    itemSalesTaxGroup: 'Tax 14',
+    salesTaxGroup: '',
+    postingProfile: 'Cash',
+    journalName: 'GL Journal',
+    description: 'Repair revenue',
+  },
+  {
+    revenueType: 'Yard Services',
+    revenueAccount: '415105|2401|024|002|005',
+    itemSalesTaxGroup: 'Tax 14',
+    salesTaxGroup: '',
+    postingProfile: 'Cash',
+    journalName: 'GL Journal',
+    description: 'Yard services revenue',
   },
 ];
 
@@ -207,16 +243,15 @@ function buildReceiptsSheet(workbook: ExcelJS.Workbook): void {
   });
   const count = RECEIPT_COLUMNS.length;
   const required = new Set(MAS_RECEIPT_REQUIRED_FIELDS);
-  const requiredCount = RECEIPT_COLUMNS.filter((c) =>
-    required.has(c.field),
-  ).length;
+  // The posted columns are the first ones, up to Total; the rest is reference data.
+  const postedCount = RECEIPT_COLUMNS.findIndex((c) => c.field === 'total') + 1;
 
   titleBand(
     sheet,
     count,
     `MAS (${MAS_REVENUE_COMPANY_ID}) · Cash Receipts — Revenue received into petty cash`,
     'One row per receipt, from row 5. Columns marked * are required. Total must equal Value + VAT. Revenue Type comes from the Revenue Types sheet.',
-    requiredCount,
+    postedCount,
   );
 
   // Live summary in the title band (outside the data rows).
@@ -226,7 +261,7 @@ function buildReceiptsSheet(workbook: ExcelJS.Workbook): void {
   const summary: Array<[string, string, string]> = [
     [
       'Receipts',
-      `COUNTA(${col('invoiceNumber')}${FIRST_DATA_ROW}:${col('invoiceNumber')}${lastRow})`,
+      `COUNTA(${col('total')}${FIRST_DATA_ROW}:${col('total')}${lastRow})`,
       '0',
     ],
     [
@@ -247,7 +282,7 @@ function buildReceiptsSheet(workbook: ExcelJS.Workbook): void {
   ];
   // Summary: labels in row 2, live figures in row 3, to the right of the subtitle.
   summary.forEach(([label, formula, format], i) => {
-    const column = requiredCount + 1 + i;
+    const column = postedCount + 1 + i;
     if (column > count) return;
     const labelCell = sheet.getCell(2, column);
     labelCell.value = label;
@@ -262,7 +297,7 @@ function buildReceiptsSheet(workbook: ExcelJS.Workbook): void {
   });
 
   // Group bands: what is posted, and reference data that is only kept.
-  sheet.mergeCells(`A3:${columnLetter(requiredCount)}3`);
+  sheet.mergeCells(`A3:${columnLetter(postedCount)}3`);
   const bandA = sheet.getCell('A3');
   bandA.value = 'RECEIPT — posted to D365';
   bandA.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
@@ -272,7 +307,7 @@ function buildReceiptsSheet(workbook: ExcelJS.Workbook): void {
     fgColor: { argb: BAND_REQUIRED },
   };
   bandA.alignment = { horizontal: 'center' };
-  const referenceStart = requiredCount + summary.length + 1;
+  const referenceStart = postedCount + summary.length + 1;
   if (referenceStart <= count) {
     const bandB = sheet.getCell(3, referenceStart);
     bandB.value = 'REFERENCE — kept, not posted';
@@ -428,7 +463,7 @@ function buildRevenueTypesSheet(workbook: ExcelJS.Workbook): void {
       cell.numFmt = '@';
     });
   }
-  EVIDENCED_REVENUE_TYPES.forEach((mapping, i) => {
+  APPROVED_REVENUE_TYPES.forEach((mapping, i) => {
     REVENUE_TYPE_COLUMNS.forEach((column, index) => {
       const value = mapping[column.field];
       if (value !== undefined && value !== '') {
@@ -469,6 +504,14 @@ const GUIDE_LINES: Array<[string, string]> = [
   [
     '',
     'An invoice number can appear only once in a file, and an invoice already uploaded cannot be uploaded again.',
+  ],
+  [
+    '',
+    'The invoice number is optional. A receipt without one is identified by its date, customer, cash account, revenue type, total, container, B/L and sea line; two identical receipts are refused.',
+  ],
+  [
+    '',
+    'The cost-center dimensions of the petty-cash side are added by the middleware; you do not enter them.',
   ],
   [
     '',

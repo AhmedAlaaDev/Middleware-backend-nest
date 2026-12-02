@@ -122,21 +122,28 @@ const live: MasJournalLiveChecks = {
 };
 
 describe('MAS cash receipts template (version 3)', () => {
-  it('is recognised, starts empty, and carries the one evidenced revenue type', async () => {
+  it('is recognised, starts empty, and carries the approved revenue types', async () => {
     const buffer = await buildMasReceiptsTemplate();
     expect(await isMasReceiptsWorkbook(buffer)).toBe(true);
     const result = normalizeMasReceipts(await parseMasReceiptsWorkbook(buffer));
     expect(result.receipts).toEqual([]);
     expect(result.issues).toEqual([]);
-    expect(result.mappings).toEqual([
-      expect.objectContaining({
-        revenueType: 'In',
-        revenueAccount: '415701|2401|024|002|005',
+    expect(
+      result.mappings.map((m) => [m.revenueType, m.revenueAccount]),
+    ).toEqual([
+      ['In', '415701|2401|024|002|005'],
+      ['Out', '415701|2401|024|002|005'],
+      ['Shifting', '415103|2401|024|002|005'],
+      ['Repair', '415201|2401|024|002|005'],
+      ['Yard Services', '415105|2401|024|002|005'],
+    ]);
+    for (const mapping of result.mappings) {
+      expect(mapping).toMatchObject({
         itemSalesTaxGroup: 'Tax 14',
         postingProfile: 'Cash',
         journalName: 'GL Journal',
-      }),
-    ]);
+      });
+    }
   });
 
   it('reads the users’ receipts into the line finance enters on journal 271', async () => {
