@@ -5,6 +5,7 @@ import { Model } from 'mongoose';
 import {
   ICreateDataEnhancedRecord,
   IDataEnhancedRecord,
+  IEnhancedRecordPosition,
 } from '@/modules/data-batch/interfaces/data-enhanced-record.interface';
 import { DataEnhancedRecordRepository } from '@/modules/data-batch/repositories/interfaces/data-enhanced-record.repository';
 import { DataEnhancedRecord } from '@/modules/data-batch/schemas';
@@ -18,6 +19,24 @@ export class DataEnhancedRecordMongoRepository implements DataEnhancedRecordRepo
 
   public async insertMany(records: ICreateDataEnhancedRecord[]): Promise<void> {
     await this.model.insertMany(records);
+  }
+
+  public async updatePositions(
+    positions: IEnhancedRecordPosition[],
+  ): Promise<void> {
+    await this.model.bulkWrite(
+      positions.map((position) => ({
+        updateOne: {
+          filter: { _id: position.recordId },
+          update: {
+            $set: {
+              'data.JournalBatchNumber': position.journalBatchNumber,
+              'data.LineNumber': position.lineNumber,
+            },
+          },
+        },
+      })),
+    );
   }
 
   public async deleteMany(

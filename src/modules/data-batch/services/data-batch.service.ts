@@ -35,6 +35,7 @@ import {
 import {
   ICreateDataEnhancedRecord,
   IDataEnhancedRecord,
+  IEnhancedRecordPosition,
 } from '@/modules/data-batch/interfaces/data-enhanced-record.interface';
 import {
   ICreateDataSourceRecord,
@@ -722,6 +723,13 @@ export class DataBatchService {
     dfoIds: string[],
   ): Promise<void> {
     await this.dataBatchRepo.updateOne(batchId, { dfoIds });
+  }
+
+  /** Rewrite the planned journal and line number of stored enhanced records. */
+  public async updateEnhancedRecordPositionsAsync(
+    positions: IEnhancedRecordPosition[],
+  ): Promise<void> {
+    await this.dataEnhancedRecordRepo.updatePositions(positions);
   }
 
   /** Store the exact Finance journal number returned for one planned header. */
