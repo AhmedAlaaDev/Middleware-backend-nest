@@ -6,18 +6,26 @@ import {
 } from '@nestjs/common';
 import { CommandBus } from '@nestjs/cqrs';
 
-import { YardInvoiceGroup } from './yard-invoice-aggregation';
+import {
+  yardFileRowLabel,
+  YardInvoiceGroup,
+  YardInvoicePayment,
+} from './yard-invoice-aggregation';
 import { microToString } from './yard-invoice-decimal';
 import {
   INVOICE_REVIEW_FLOWS,
   InvoiceReviewFlow,
   InvoiceReviewFlowConfig,
+  isShiplinkCrossCurrencyEnabled,
 } from './yard-invoice-flow';
 import {
   YardInvoiceJobRecord,
   YardInvoiceJobStore,
 } from './yard-invoice-job.store';
-import { buildYardCashInSourceRows } from './yard-invoice-posting-adapter';
+import {
+  buildYardCashInPaymentRow,
+  buildYardCashInSourceRows,
+} from './yard-invoice-posting-adapter';
 import {
   YardInvoicePreviewService,
   YardInvoiceReview,
@@ -194,6 +202,20 @@ export class YardInvoiceSubmitService {
     };
   }
 
+  /** Reviewed invoices of the upload that created a batch, for the batch page. */
+  public async getLinesByBatch(
+    batchId: string,
+    user: YardInvoiceUser,
+    page: number,
+    pageSize: number,
+  ): Promise<YardInvoiceLinesView> {
+    const job = await this.store.findByBatchId(batchId);
+    if (!job) {
+      throw new NotFoundException('No invoice review was found for this batch');
+    }
+    return this.getLines(job.id, user, page, pageSize);
+  }
+
   /**
    * Starts a submit. The job is claimed atomically (PREVIEWED, or a batch that
    * was never confirmed queued). The file is reviewed again in the background, the
@@ -259,6 +281,8 @@ export class YardInvoiceSubmitService {
         fileName,
         companyId: company,
         maxTemplateRows: INVOICE_REVIEW_FLOWS[flow].maxTemplateRows,
+        settlementRule: INVOICE_REVIEW_FLOWS[flow].settlementRule,
+        crossCurrencyEnabled: crossCurrencyEnabledFor(flow),
       });
       // An upload with no transaction rows is not a financial batch. Nothing is stored
       // as reviewed and no batch is created, so nothing can be queued.
@@ -347,6 +371,8 @@ export class YardInvoiceSubmitService {
         fileName: job.fileName,
         companyId: job.company,
         maxTemplateRows: config.maxTemplateRows,
+        settlementRule: config.settlementRule,
+        crossCurrencyEnabled: crossCurrencyEnabledFor(config.flow),
       });
       if (review.payloadHash !== job.payloadHash) {
         await this.store.update(jobId, {
@@ -497,42 +523,52 @@ export class YardInvoiceSubmitService {
     if (review.groups.length === 0) {
       throw new Error(NO_TRANSACTION_ROWS_MESSAGE);
     }
+    // One row per payment reference of each invoice; line numbers run 1..n
+    // across the batch so every row has its own SourceIds in the batch errors.
     const rows: EntryRawDataModel[] = [];
-    const rowChecks: YardInvoiceGroupValidation[] = [];
-    review.groups.forEach((group, index) => {
+    const rowOrigins = new Map<string, YardRowOrigin>();
+    for (const group of review.groups) {
       const check = checks.get(group.invoiceNumber);
       if (!check) {
         throw new Error(
           `invoice ${group.invoiceNumber} is missing review data`,
         );
       }
-      rowChecks.push(check);
-      if (check.status === 'VALID' && check.metadata && check.offsetAccount) {
-        rows.push(
-          buildYardCashInSourceRows(
-            [
+      for (const payment of group.payments) {
+        const lineNumber = rows.length + 1;
+        rowOrigins.set(String(lineNumber), {
+          check,
+          fileRows: payment.sourceRefs.map(yardFileRowLabel),
+        });
+        if (check.status === 'VALID' && check.metadata && check.offsetAccount) {
+          rows.push(
+            buildYardCashInPaymentRow(
               {
                 group,
                 metadata: check.metadata,
                 offsetAccount: check.offsetAccount,
+                receiptExchangeRate: check.receiptExchangeRate,
               },
-            ],
-            config.receiptPrefix,
-            config.creditNotePrefix,
-          ).rows[0],
-        );
-      } else {
-        rows.push(
-          blockedReviewRow(
-            group,
-            index,
-            check,
-            config.receiptPrefix,
-            config.creditNotePrefix,
-          ),
-        );
+              payment,
+              lineNumber,
+              config.receiptPrefix,
+              config.creditNotePrefix,
+            ),
+          );
+        } else {
+          rows.push(
+            blockedReviewRow(
+              group,
+              payment,
+              lineNumber,
+              check,
+              config.receiptPrefix,
+              config.creditNotePrefix,
+            ),
+          );
+        }
       }
-    });
+    }
 
     const processor = this.processorFactory.getProcessorByName(
       EntryProcessorTypes.CashInYard,
@@ -552,14 +588,7 @@ export class YardInvoiceSubmitService {
         return { validated };
       },
     );
-    if (validated.length !== rows.length) {
-      throw new Error('Yard batch rows could not be matched to invoices');
-    }
-    validated.forEach((line, index) => {
-      for (const message of rowChecks[index].errors) {
-        line.AddError('Yard', message);
-      }
-    });
+    attachReviewErrors(validated, rowOrigins, config.label);
 
     const batch = await this.dataBatchService.createAsync(
       config.processorType,
@@ -572,18 +601,22 @@ export class YardInvoiceSubmitService {
       config.voucherLogicalName,
       { invoiceReviewFlow: config.flow },
     );
-    const blockedInvoiceCount = rowChecks.filter(
+    const blockedInvoiceCount = review.validation.groups.filter(
       (check) => check.status === 'BLOCKED',
     ).length;
     await this.operationalLogs.emit({
       level: blockedInvoiceCount > 0 ? 'warn' : 'info',
-      message: `Yard invoice batch created: ${rows.length} invoice(s), ${blockedInvoiceCount} blocked`,
+      message: `Yard invoice batch created: ${review.groups.length} invoice(s), ${rows.length} payment row(s), ${blockedInvoiceCount} blocked`,
       context: YardInvoiceSubmitService.name,
       eventType: 'yard_invoice.batch',
       jobId,
       batchId: batch.id,
       status: blockedInvoiceCount > 0 ? 'blocked' : 'validated',
-      metadata: { invoiceCount: rows.length, blockedInvoiceCount },
+      metadata: {
+        invoiceCount: review.groups.length,
+        paymentRowCount: rows.length,
+        blockedInvoiceCount,
+      },
     });
     return batch.id;
   }
@@ -636,9 +669,47 @@ function invoiceOutcome(
  * values are blank where the invoice could not be resolved. A blocked row is never
  * posted, because the batch holds errors.
  */
+/** Where one batch row came from: its invoice checks and uploaded file rows. */
+interface YardRowOrigin {
+  check: YardInvoiceGroupValidation;
+  fileRows: string[];
+}
+
+/**
+ * Adds each invoice's review errors to its own batch lines and records the
+ * uploaded file rows on every line that has an error. The processor reorders
+ * lines (payment type, journal, month), so a line is matched by its source ID,
+ * never by its position.
+ */
+function attachReviewErrors(
+  lines: EntryDynDataModel[],
+  rowOrigins: Map<string, YardRowOrigin>,
+  /** Upload name shown beside each error ("Yard" or "ShipLink"). */
+  label: string,
+): void {
+  const unmatched = new Set(rowOrigins.keys());
+  for (const line of lines) {
+    const sourceId = String(line.SourceIds?.[0] ?? '');
+    const origin = rowOrigins.get(sourceId);
+    if (!origin || !unmatched.delete(sourceId)) {
+      throw new Error('Yard batch rows could not be matched to invoices');
+    }
+    for (const message of origin.check.errors) {
+      line.AddError(label, message);
+    }
+    if (line.GetErrors().length > 0) {
+      line.UploadFileRows = origin.fileRows;
+    }
+  }
+  if (unmatched.size > 0) {
+    throw new Error('Yard batch rows could not be matched to invoices');
+  }
+}
+
 function blockedReviewRow(
   group: YardInvoiceGroup,
-  index: number,
+  payment: YardInvoicePayment,
+  lineNumber: number,
   check: YardInvoiceGroupValidation,
   receiptPrefix: string,
   creditNotePrefix = 'Yard credit note ',
@@ -647,12 +718,12 @@ function blockedReviewRow(
   const offset = check.offsetAccount;
   const amount = Number(
     microToString(
-      group.isCreditNote ? -group.roundedTotal : group.roundedTotal,
+      group.isCreditNote ? -payment.roundedTotal : payment.roundedTotal,
     ),
   );
   return {
-    UniqueId: index + 1,
-    LINENUMBER: index + 1,
+    UniqueId: lineNumber,
+    LINENUMBER: lineNumber,
     TRANSDATE: group.paymentDate,
     DESCRIPTION: `${group.isCreditNote ? creditNotePrefix : receiptPrefix}${group.invoiceNumber}`,
     ACCOUNTTYPE: 'Cust',
@@ -667,8 +738,8 @@ function blockedReviewRow(
     CREDITAMOUNT: group.isCreditNote ? 0 : amount,
     DEBITAMOUNT: group.isCreditNote ? amount : 0,
     INVOICE: group.invoiceNumber,
-    PAYMENTID: group.paymentSerials[0] ?? '',
-    PAYMENTREFERENCE: group.paymentReference,
+    PAYMENTID: payment.paymentSerials[0] ?? '',
+    PAYMENTREFERENCE: payment.paymentReference,
     VOUCHERTYPE: group.paymentType,
     VoucherType: group.paymentType,
     SafeType: 'Customer Collection',
@@ -676,6 +747,10 @@ function blockedReviewRow(
     DOCUMENTDATE: group.paymentDate,
     DUEDATE: '',
   } as unknown as EntryRawDataModel;
+}
+
+function crossCurrencyEnabledFor(flow: InvoiceReviewFlow): boolean {
+  return flow === 'SHIPLINK' && isShiplinkCrossCurrencyEnabled();
 }
 
 function safeMessage(error: unknown, fallback: string): string {

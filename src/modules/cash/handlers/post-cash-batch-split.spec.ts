@@ -52,6 +52,7 @@ function storedLines(
 function setup(docs: StoredDoc[], queueError?: Error) {
   const queued: QueuedGroup[][] = [];
   const statuses: DataBatchStatus[] = [];
+  const expectedGroupCounts: number[] = [];
   const dataBatchService = {
     getByIdAsync: () =>
       Promise.resolve({
@@ -89,6 +90,10 @@ function setup(docs: StoredDoc[], queueError?: Error) {
       return Promise.resolve();
     },
     clearDfoPostingErrorsAsync: () => Promise.resolve(),
+    updateExpectedGroupCountAsync: (_id: string, count: number) => {
+      expectedGroupCounts.push(count);
+      return Promise.resolve();
+    },
   };
   const queueService = {
     addDurableJob: (
@@ -116,7 +121,7 @@ function setup(docs: StoredDoc[], queueError?: Error) {
     .spyOn(handler as never, 'validateCustomerPaymentJournals' as never)
     .mockImplementation((() => undefined) as never);
   const post = () => handler.execute(new PostCashBatchToDFOCommand('batch-1'));
-  return { post, queued, statuses, docs };
+  return { post, queued, statuses, docs, expectedGroupCounts };
 }
 
 const sizes = (groups: QueuedGroup[]) => groups.map((g) => g.lines.length);
@@ -155,6 +160,42 @@ describe('Cash In journal size limit', () => {
       10890,
     );
   });
+
+  it('shows two journals on a batch stored with a count of one', async () => {
+    const { post, expectedGroupCounts } = setup(storedLines(1089));
+
+    await post();
+
+    expect(expectedGroupCounts).toEqual([2]);
+  });
+
+  it.each([
+    [EntryProcessorTypes.CashInYard, 'Customer Collection', 1089, 2],
+    [EntryProcessorTypes.CashInYard, 'Customer Collection', 1000, 1],
+    [
+      EntryProcessorTypes.CashInCreditNoteSettlement,
+      CREDIT_NOTE_SETTLEMENT_SAFE_TYPE,
+      1200,
+      1,
+    ],
+    [EntryProcessorTypes.CashOutFreight, 'Vendor Payment', 1089, 1],
+  ])(
+    'counts the journals at upload for %s / %s with %i lines',
+    (type, safeType, lines, expected) => {
+      const service = DataBatchService.prototype as unknown as {
+        calculateExpectedGroupCount: (...args: unknown[]) => number;
+        getExpectedGroupKey: unknown;
+      };
+
+      const count = service.calculateExpectedGroupCount.call(
+        service,
+        type,
+        storedLines(lines, { safeType }).map((doc) => doc.data),
+      );
+
+      expect(count).toBe(expected);
+    },
+  );
 
   it('keeps both Finance journals in the batch record', async () => {
     const { post, queued } = setup(storedLines(1089));

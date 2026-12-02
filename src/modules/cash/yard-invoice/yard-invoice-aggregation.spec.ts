@@ -86,20 +86,118 @@ describe('aggregateYardInvoiceRecords', () => {
     expect(issues.filter((i) => /collide/.test(i.message))).toHaveLength(2);
   });
 
-  it('marks a group whose rows disagree on currency, safe or reference instead of choosing one', () => {
+  it('marks a group whose rows disagree on currency or safe instead of choosing one', () => {
     const { groups } = aggregateYardInvoiceRecords([
       record({ sourceRow: 2 }),
       record({
         sourceRow: 3,
         currencyCode: 'USD',
         safeBankAccount: 'QNB-US-CA2',
-        paymentReference: 'ref',
       }),
     ]);
     const text = groups[0].errors.join(' ');
-    expect(text).toContain('disagree on currencyCode');
-    expect(text).toContain('disagree on safeBankAccount');
-    expect(text).toContain('disagree on paymentReference');
+    expect(text).toContain(
+      'different PaymentCurrency: row yard.!2 = "EGP"; row yard.!3 = "USD"',
+    );
+    expect(text).toContain('different SAFE_BankAccount');
+  });
+
+  it('posts an invoice paid under two references as two payments, each with its own reference and serial', () => {
+    const { groups } = aggregateYardInvoiceRecords([
+      record({
+        sourceRow: 2,
+        amount: parseDecimalToMicro('2650'),
+        amountText: '2650',
+        paymentReference: 'TT26211VKNDZ',
+        paymentSerial: '18441',
+      }),
+      record({
+        sourceRow: 3,
+        amount: parseDecimalToMicro('1272'),
+        amountText: '1272',
+        paymentReference: 'TT26211VX0VC',
+        paymentSerial: '18442',
+      }),
+    ]);
+    const [group] = groups;
+    expect(group.errors).toEqual([]);
+    expect(group.payments.map((p) => p.paymentReference)).toEqual([
+      'TT26211VKNDZ',
+      'TT26211VX0VC',
+    ]);
+    expect(group.payments.map((p) => p.roundedTotalText)).toEqual([
+      '2650.00',
+      '1272.00',
+    ]);
+    expect(group.payments.map((p) => p.paymentSerials)).toEqual([
+      ['18441'],
+      ['18442'],
+    ]);
+    expect(group.paymentReference).toBe('TT26211VKNDZ | TT26211VX0VC');
+    expect(group.rawTotalText).toBe('3922.00');
+    expect(group.roundedTotalText).toBe('3922.00');
+  });
+
+  it('sums rows that share one reference into a single payment', () => {
+    const { groups } = aggregateYardInvoiceRecords([
+      record({
+        sourceRow: 2,
+        amount: parseDecimalToMicro('10'),
+        amountText: '10',
+        paymentReference: 'A1',
+        paymentSerial: '1',
+      }),
+      record({
+        sourceRow: 3,
+        amount: parseDecimalToMicro('20'),
+        amountText: '20',
+        paymentReference: 'A1',
+        paymentSerial: '2',
+      }),
+      record({
+        sourceRow: 4,
+        amount: parseDecimalToMicro('5'),
+        amountText: '5',
+        paymentReference: 'B2',
+        paymentSerial: '3',
+      }),
+    ]);
+    const [group] = groups;
+    expect(group.payments).toHaveLength(2);
+    expect(group.payments[0]).toMatchObject({
+      paymentReference: 'A1',
+      rawTotalText: '30.00',
+      paymentSerials: ['1', '2'],
+      sourceRefs: ['yard.!2', 'yard.!3'],
+    });
+    expect(group.payments[1]).toMatchObject({
+      paymentReference: 'B2',
+      rawTotalText: '5.00',
+    });
+  });
+
+  it('rounds each payment to the currency on its own, so each receipt is a real currency amount', () => {
+    const { groups } = aggregateYardInvoiceRecords([
+      record({
+        sourceRow: 2,
+        amount: parseDecimalToMicro('10.004'),
+        amountText: '10.004',
+        paymentReference: 'A1',
+      }),
+      record({
+        sourceRow: 3,
+        amount: parseDecimalToMicro('5.004'),
+        amountText: '5.004',
+        paymentReference: 'B2',
+      }),
+    ]);
+    const [group] = groups;
+    expect(group.errors).toEqual([]);
+    expect(group.payments.map((p) => p.roundedTotalText)).toEqual([
+      '10.00',
+      '5.00',
+    ]);
+    expect(group.roundedTotalText).toBe('15.00');
   });
 
   it('marks a group whose rows carry different workbook customer, dimension or tag values', () => {
@@ -112,8 +210,8 @@ describe('aggregateYardInvoiceRecords', () => {
       }),
     ]);
     const text = groups[0].errors.join(' ');
-    expect(text).toContain('workbook workbookDimension');
-    expect(text).toContain('workbook workbookFinTag');
+    expect(text).toContain('different Dimensions');
+    expect(text).toContain('different Financial tag');
     expect(groups[0].workbookDimensions).toHaveLength(2);
   });
 
@@ -137,6 +235,9 @@ describe('aggregateYardInvoiceRecords', () => {
       }),
     ]);
     expect(issues.some((i) => /PS-DUP/.test(i.message))).toBe(true);
+    expect(groups[0].errors).toContain(
+      'PaymentSerial "PS-DUP" is repeated on file rows 2, 3',
+    );
     expect(groups.every((g) => g.errors.length > 0)).toBe(true);
   });
 

@@ -22,6 +22,11 @@ export interface YardInvoiceMetadata {
   voucher: string;
   /** AmountCur less |SettleAmountCur|; null when not readable. */
   openBalance: Micro | null;
+  /**
+   * CustTrans AmountCur and AmountMST of the posted invoice; their ratio is the
+   * booked rate D365 measures the realized exchange difference against.
+   */
+  booking?: { amountCur: Micro; amountMst: Micro } | null;
 }
 
 export type YardInvoiceLookupStatus =

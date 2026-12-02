@@ -119,6 +119,44 @@ describe('buildYardCashInSourceRows', () => {
     });
   });
 
+  it('posts one receipt row per payment reference, each with its own reference and serial', () => {
+    const group = groupOf([
+      rec({
+        sourceRow: 2,
+        paymentSerial: '18441',
+        paymentReference: 'TT26211VKNDZ',
+        amount: parseDecimalToMicro('2650'),
+        amountText: '2650',
+      }),
+      rec({
+        sourceRow: 3,
+        paymentSerial: '18442',
+        paymentReference: 'TT26211VX0VC',
+        amount: parseDecimalToMicro('1272'),
+        amountText: '1272',
+      }),
+    ]);
+    const { rows, mapping } = buildYardCashInSourceRows([
+      inputFor(group, account('Petty cash')),
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.PAYMENTREFERENCE)).toEqual([
+      'TT26211VKNDZ',
+      'TT26211VX0VC',
+    ]);
+    expect(rows.map((r) => r.PAYMENTID)).toEqual(['18441', '18442']);
+    expect(rows.map((r) => r.CREDITAMOUNT)).toEqual([2650, 1272]);
+    expect(rows.map((r) => r.INVOICE)).toEqual([
+      '000061156/YD',
+      '000061156/YD',
+    ]);
+    expect(rows.map((r) => r.UniqueId)).toEqual([1, 2]);
+    expect(mapping.map((m) => m.sourceRefs)).toEqual([
+      ['Template!2'],
+      ['Template!3'],
+    ]);
+  });
+
   it('maps the trimmed SAFE value to OFFSETACCOUNTDISPLAYVALUE and sets the offset type', () => {
     const group = groupOf([rec()]);
     const { rows } = buildYardCashInSourceRows([

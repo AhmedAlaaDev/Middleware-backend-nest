@@ -12,6 +12,21 @@ import {
  */
 export type InvoiceReviewFlow = 'YARD' | 'SHIPLINK';
 
+/**
+ * How the cash received for an invoice is settled against its open balance.
+ * - EXACT (Yard): more than the open balance blocks the invoice, and settlement
+ *   needs the receipts to equal the open balance.
+ * - SETTLE_AVAILABLE (ShipLink): the full cash received is posted in its own
+ *   currency and the invoice is settled for min(received, open), in the invoice
+ *   currency. A shortfall stays open on the invoice; an excess stays open on the
+ *   receipt as customer credit. Nothing is written off and no adjustment line is
+ *   generated: D365 posts any realized exchange difference itself when it
+ *   settles. This is how Finance settled ShipLink overpayments in D365 (for
+ *   example invoice 000001391/OF-SH: EUR 12,145 received for 12,143.38; the
+ *   invoice closed and EUR 1.62 stayed open on receipt CPay-000110906).
+ */
+export type InvoiceSettlementRule = 'EXACT' | 'SETTLE_AVAILABLE';
+
 export interface InvoiceReviewFlowConfig {
   flow: InvoiceReviewFlow;
   label: string;
@@ -24,6 +39,7 @@ export interface InvoiceReviewFlowConfig {
   creditNotePrefix: string;
   /** Prefix of the receipt text: "<prefix><invoice>" in DESCRIPTION and TransactionText. */
   receiptPrefix: string;
+  settlementRule: InvoiceSettlementRule;
 }
 
 export const INVOICE_REVIEW_FLOWS: Record<
@@ -39,6 +55,7 @@ export const INVOICE_REVIEW_FLOWS: Record<
     maxTemplateRows: YARD_INVOICE_LIMITS.maxDataRows,
     receiptPrefix: 'Yard receipt ',
     creditNotePrefix: 'Yard credit note ',
+    settlementRule: 'EXACT',
   },
   SHIPLINK: {
     flow: 'SHIPLINK',
@@ -49,6 +66,7 @@ export const INVOICE_REVIEW_FLOWS: Record<
     maxTemplateRows: SHIPLINK_TEMPLATE_MAX_DATA_ROWS,
     receiptPrefix: 'ShipLink receipt ',
     creditNotePrefix: 'ShipLink credit note ',
+    settlementRule: 'SETTLE_AVAILABLE',
   },
 };
 
@@ -90,6 +108,21 @@ export function isYardCreditNotesEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   const value = String(env.YARD_CREDIT_NOTES_ENABLED ?? '')
+    .trim()
+    .toLowerCase();
+  return value === 'true' || value === '1' || value === 'yes';
+}
+
+/**
+ * ShipLink receipts in a currency other than the invoice's. Off unless
+ * SHIPLINK_CROSS_CURRENCY_ENABLED is true, 1 or yes: the D365 settlement endpoint
+ * has not yet been proven to apply the cross rate for an API-created marking,
+ * so this stays off until a sandbox posting and settlement are read back.
+ */
+export function isShiplinkCrossCurrencyEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const value = String(env.SHIPLINK_CROSS_CURRENCY_ENABLED ?? '')
     .trim()
     .toLowerCase();
   return value === 'true' || value === '1' || value === 'yes';

@@ -9,6 +9,8 @@ import {
 } from '@nestjs/common';
 import { CommandBus } from '@nestjs/cqrs';
 
+import { countCashInJournals } from '@/modules/cash/handlers/split-cash-in-journals';
+import { CashEntryDynDataModel } from '@/modules/cash/models/cash-entry-dyn-data.model';
 import {
   CustodySettlementSkipRow,
   toCustodySettlementSkipBatchError,
@@ -56,6 +58,15 @@ import {
 } from '@/modules/entry-processor/interfaces/entry-processor.interface';
 import { TraceContextService } from '@/modules/observability/services/trace-context.service';
 import { UpdateSettingValueCommand } from '@/modules/settings/commands/update-setting-value.command';
+
+/** Cash In types whose journals are split by size when posted. */
+const SPLITTABLE_CASH_IN_TYPES = new Set<EntryProcessorTypes>([
+  EntryProcessorTypes.CashInFreight,
+  EntryProcessorTypes.CashInTrucking,
+  EntryProcessorTypes.CashInShiplink,
+  EntryProcessorTypes.CashInYard,
+  EntryProcessorTypes.CashInCreditNoteSettlement,
+]);
 
 @Injectable()
 export class DataBatchService {
@@ -234,7 +245,10 @@ export class DataBatchService {
   ): Promise<IDataBatch> {
     const successCount = dynData.filter((d) => d.ErrorCount === 0).length;
     const errorCount = dynData.filter((d) => d.ErrorCount > 0).length;
-    const expectedGroupCount = this.calculateExpectedGroupCount(dynData);
+    const expectedGroupCount = this.calculateExpectedGroupCount(
+      entryProcessorType,
+      dynData,
+    );
     const validationRunId = randomUUID();
 
     if (dynData.length > 0) {
@@ -439,7 +453,10 @@ export class DataBatchService {
     );
     const successCount = dynData.filter((d) => d.ErrorCount === 0).length;
     const errorCount = dynData.filter((d) => d.ErrorCount > 0).length;
-    const expectedGroupCount = this.calculateExpectedGroupCount(dynData);
+    const expectedGroupCount = this.calculateExpectedGroupCount(
+      entryProcessorType,
+      dynData,
+    );
     const validationRunId = randomUUID();
     const actor = this.traceContext.get();
     this.logger.debug(
@@ -725,6 +742,13 @@ export class DataBatchService {
     await this.dataBatchRepo.updateOne(batchId, { dfoIds });
   }
 
+  public async updateExpectedGroupCountAsync(
+    batchId: string,
+    expectedGroupCount: number,
+  ): Promise<void> {
+    await this.dataBatchRepo.updateOne(batchId, { expectedGroupCount });
+  }
+
   /** Rewrite the planned journal and line number of stored enhanced records. */
   public async updateEnhancedRecordPositionsAsync(
     positions: IEnhancedRecordPosition[],
@@ -865,7 +889,14 @@ export class DataBatchService {
     return 'DynLedgerVendorJournalEntryDto';
   }
 
-  private calculateExpectedGroupCount(dynData: DynDataModel[]): number {
+  private calculateExpectedGroupCount(
+    entryProcessorType: EntryProcessorTypes,
+    dynData: DynDataModel[],
+  ): number {
+    if (SPLITTABLE_CASH_IN_TYPES.has(entryProcessorType)) {
+      return countCashInJournals(dynData as unknown as CashEntryDynDataModel[]);
+    }
+
     const groupKeys = new Set<string>();
     for (const record of dynData) {
       const groupKey = this.getExpectedGroupKey(record);
@@ -1122,7 +1153,10 @@ export class DataBatchService {
 
       const successCount = dynData.filter((d) => d.ErrorCount === 0).length;
       const errorCount = dynData.filter((d) => d.ErrorCount > 0).length;
-      const expectedGroupCount = this.calculateExpectedGroupCount(dynData);
+      const expectedGroupCount = this.calculateExpectedGroupCount(
+        batch.entryProcessorType,
+        dynData,
+      );
       const validationRunId = randomUUID();
       replacementValidationRunId = validationRunId;
 

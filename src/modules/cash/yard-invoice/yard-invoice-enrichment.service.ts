@@ -61,6 +61,7 @@ interface CustTransRow {
   AccountNum?: string;
   CurrencyCode?: string;
   AmountCur?: string | number;
+  AmountMST?: string | number;
   SettleAmountCur?: string | number;
   Closed?: string | boolean | null;
 }
@@ -213,6 +214,7 @@ export class YardInvoiceEnrichmentService {
               'AccountNum',
               'CurrencyCode',
               'AmountCur',
+              'AmountMST',
               'SettleAmountCur',
               'Closed',
             ],
@@ -513,6 +515,7 @@ export class YardInvoiceEnrichmentService {
           state.trans as CustTransRow,
           isCreditNoteInvoice(state.invoiceNumber),
         ),
+        booking: readBooking(state.trans as CustTransRow),
       };
       state.result = { status: 'FOUND', metadata };
     }
@@ -726,6 +729,16 @@ function safeMicro(value: unknown): Micro | null {
 }
 
 /** AmountCur less settled amount, as the existing settlement service does. */
+/** The invoice as booked: amount in its currency and in the accounting currency. */
+function readBooking(
+  row: CustTransRow,
+): { amountCur: Micro; amountMst: Micro } | null {
+  const amountCur = safeMicro(row.AmountCur);
+  const amountMst = safeMicro(row.AmountMST);
+  if (amountCur === null || amountMst === null || amountCur === 0n) return null;
+  return { amountCur, amountMst };
+}
+
 function computeOpenBalance(
   row: CustTransRow,
   creditNote = false,

@@ -28,14 +28,36 @@ export interface YardSourceRef {
   paymentReference: string;
 }
 
+/**
+ * One payment of an invoice: the rows of the invoice that share one
+ * PaymentReference. A customer may pay the same invoice in separate transfers,
+ * each with its own reference, so each payment is posted as its own receipt line.
+ */
+export interface YardInvoicePayment {
+  paymentReference: string;
+  /** Serials of this payment's rows, in workbook order. */
+  paymentSerials: string[];
+  /** Sheet!row labels of this payment's rows. */
+  sourceRefs: string[];
+  rawTotal: Micro;
+  rawTotalText: string;
+  roundedTotal: Micro;
+  roundedTotalText: string;
+}
+
 export interface YardInvoiceGroup {
   invoiceNumber: string;
   currencyCode: string;
   paymentType: string;
   safeBankAccount: string;
   paymentDate: string;
-  /** Shared reference for the group; rows must agree (see errors). */
+  /**
+   * Display only: the distinct payment references joined by " | ". Posting uses
+   * `payments`, one receipt line per reference.
+   */
   paymentReference: string;
+  /** One entry per distinct PaymentReference, in workbook order. */
+  payments: YardInvoicePayment[];
   /** Contributing source rows, in workbook order. */
   sources: YardSourceRef[];
   /** Serials of contributing rows, when the format has serials. */
@@ -68,18 +90,22 @@ export interface YardInvoiceAggregationResult {
   issues: YardInvoiceAggregationIssue[];
 }
 
+/**
+ * PaymentReference is deliberately not here: rows of one invoice with different
+ * references are separate payments (see YardInvoicePayment).
+ */
+/** Each field with the name the uploader sees in the workbook. */
 const FIELDS_THAT_MUST_AGREE = [
-  'currencyCode',
-  'paymentType',
-  'safeBankAccount',
-  'paymentDate',
-  'paymentReference',
+  ['currencyCode', 'PaymentCurrency'],
+  ['paymentType', 'Payment Type'],
+  ['safeBankAccount', 'SAFE_BankAccount'],
+  ['paymentDate', 'PaymentDate'],
 ] as const;
 
 const WORKBOOK_FIELDS_THAT_MUST_AGREE = [
-  'workbookCustomerAccount',
-  'workbookDimension',
-  'workbookFinTag',
+  ['workbookCustomerAccount', 'Customer account'],
+  ['workbookDimension', 'Dimensions'],
+  ['workbookFinTag', 'Financial tag'],
 ] as const;
 
 /**
@@ -92,6 +118,56 @@ export function invoiceCollisionKey(invoiceNumber: string): string {
 
 function refOf(record: YardPaymentRecord): string {
   return `${record.sourceSheet}!${record.sourceRow}`;
+}
+
+/** The eight-column upload has one sheet, so its rows need no sheet name. */
+export function yardFileRowLabel(sourceRef: string): string {
+  return sourceRef.replace(/^Template!/, '');
+}
+
+function describeRows(rows: YardPaymentRecord[]): string {
+  const labels = rows.map((r) => yardFileRowLabel(refOf(r)));
+  return `${labels.length === 1 ? 'row' : 'rows'} ${labels.join(', ')}`;
+}
+
+/**
+ * Names the column and which file rows hold which value, for example
+ * 'Rows of this invoice have a different Payment Type: row 7 = "Cash"; row 8 =
+ * "Deposit"'. Null when every row has the same value.
+ */
+function describeDifference(
+  column: string,
+  rows: YardPaymentRecord[],
+  valueOf: (row: YardPaymentRecord) => string,
+): string | null {
+  const byValue = new Map<string, YardPaymentRecord[]>();
+  for (const row of rows) {
+    const value = valueOf(row);
+    byValue.set(value, [...(byValue.get(value) ?? []), row]);
+  }
+  if (byValue.size <= 1) return null;
+  const parts = [...byValue].map(
+    ([value, list]) =>
+      `${describeRows(list)} = ${value === '' ? '(empty)' : `"${value}"`}`,
+  );
+  return `Rows of this invoice have a different ${column}: ${parts.join('; ')}`;
+}
+
+/** Rows keyed by PaymentReference, in first-seen (workbook) order. */
+function groupRowsByReference(
+  rows: YardPaymentRecord[],
+): Map<string, YardPaymentRecord[]> {
+  const byReference = new Map<string, YardPaymentRecord[]>();
+  for (const row of rows) {
+    const list = byReference.get(row.paymentReference) ?? [];
+    list.push(row);
+    byReference.set(row.paymentReference, list);
+  }
+  return byReference;
+}
+
+function sumAmounts(rows: YardPaymentRecord[]): Micro {
+  return rows.reduce<Micro>((sum, r) => sum + r.amount, 0n);
 }
 
 /**
@@ -136,10 +212,12 @@ export function aggregateYardInvoiceRecords(
     list.push(record);
     serialRows.set(record.paymentSerial, list);
   }
-  const duplicateSerialRefs = new Set<string>();
+  /** Repeated-serial message by the Sheet!row of each row that carries it. */
+  const repeatedSerialMessages = new Map<string, string>();
   for (const [serial, list] of serialRows) {
     if (list.length > 1) {
-      list.forEach((r) => duplicateSerialRefs.add(refOf(r)));
+      const message = `PaymentSerial "${serial}" is repeated on file ${describeRows(list)}`;
+      list.forEach((r) => repeatedSerialMessages.set(refOf(r), message));
       issues.push({
         invoiceNumber: '',
         sourceRefs: list.map(refOf),
@@ -161,26 +239,23 @@ export function aggregateYardInvoiceRecords(
     const first = rows[0];
     const errors: string[] = [];
 
-    for (const field of FIELDS_THAT_MUST_AGREE) {
-      const values = new Set(rows.map((r) => String(r[field] ?? '')));
-      if (values.size > 1) {
-        errors.push(
-          `rows disagree on ${field} (${[...values].join(' vs ')}); correct the rows so they agree`,
-        );
-      }
-    }
-    for (const field of WORKBOOK_FIELDS_THAT_MUST_AGREE) {
-      const values = new Set(rows.map((r) => String(r[field] ?? '')));
-      if (values.size > 1) {
-        errors.push(
-          `rows disagree on the workbook ${field} (${[...values].join(' vs ')}); the source must be corrected`,
-        );
-      }
+    for (const [field, column] of [
+      ...FIELDS_THAT_MUST_AGREE,
+      ...WORKBOOK_FIELDS_THAT_MUST_AGREE,
+    ]) {
+      const difference = describeDifference(column, rows, (r) =>
+        String(r[field] ?? ''),
+      );
+      if (difference) errors.push(difference);
     }
 
-    if (rows.some((r) => duplicateSerialRefs.has(refOf(r)))) {
-      errors.push('contains a repeated PaymentSerial (see file-level issue)');
-    }
+    errors.push(
+      ...new Set(
+        rows
+          .map((r) => repeatedSerialMessages.get(refOf(r)))
+          .filter((m): m is string => m !== undefined),
+      ),
+    );
 
     const isCreditNote = rows.some((r) => r.isCreditNote);
     if (isCreditNote && !options.allowCreditNotes) {
@@ -195,14 +270,39 @@ export function aggregateYardInvoiceRecords(
     }
 
     const decimals = getCurrencyDecimals(first.currencyCode);
-    const rawTotal = rows.reduce<Micro>((sum, r) => sum + r.amount, 0n);
-    const { rounded, unit } = roundMicroToCurrency(rawTotal, decimals);
-    const variance = absMicro(rawTotal - rounded);
-    if (variance > unit / 2n) {
-      errors.push(
-        `rounding to ${decimals} decimals changes the total by ${microToString(variance)}, more than half a minor unit; rejected`,
+    const referenceRows = groupRowsByReference(rows);
+    const payments: YardInvoicePayment[] = [];
+    for (const [reference, paymentRows] of referenceRows) {
+      const raw = sumAmounts(paymentRows);
+      const { rounded: paymentRounded, unit } = roundMicroToCurrency(
+        raw,
+        decimals,
       );
+      const paymentVariance = absMicro(raw - paymentRounded);
+      if (paymentVariance > unit / 2n) {
+        const label = referenceRows.size > 1 ? `payment "${reference}" ` : '';
+        errors.push(
+          `${label}rounding to ${decimals} decimals changes the total by ${microToString(paymentVariance)}, more than half a minor unit; rejected`,
+        );
+      }
+      payments.push({
+        paymentReference: reference,
+        paymentSerials: paymentRows
+          .map((r) => r.paymentSerial)
+          .filter((s): s is string => s !== null),
+        sourceRefs: paymentRows.map(refOf),
+        rawTotal: raw,
+        rawTotalText: microToString(raw),
+        roundedTotal: paymentRounded,
+        roundedTotalText: microToString(paymentRounded),
+      });
     }
+    const rawTotal = sumAmounts(rows);
+    const rounded = payments.reduce<Micro>(
+      (sum, p) => sum + p.roundedTotal,
+      0n,
+    );
+    const variance = absMicro(rawTotal - rounded);
 
     const distinct = (values: (string | null)[]) => [
       ...new Set(values.filter((v): v is string => v !== null && v !== '')),
@@ -214,7 +314,8 @@ export function aggregateYardInvoiceRecords(
       paymentType: first.paymentType,
       safeBankAccount: first.safeBankAccount,
       paymentDate: first.paymentDate,
-      paymentReference: first.paymentReference,
+      paymentReference: payments.map((p) => p.paymentReference).join(' | '),
+      payments,
       sources: rows.map((r) => ({
         sourceSheet: r.sourceSheet,
         sourceRow: r.sourceRow,

@@ -1,4 +1,7 @@
-import { invoiceReviewFlowOfBatch } from '@/modules/cash/yard-invoice/yard-invoice-flow';
+import {
+  invoiceReviewFlowOfBatch,
+  isShiplinkCrossCurrencyEnabled,
+} from '@/modules/cash/yard-invoice/yard-invoice-flow';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 
@@ -481,7 +484,8 @@ export class PostCustomerPaymentJournalDFOProcessor extends WorkerHost {
     if (!isYardInvoiceSettlementEnabled()) return;
     try {
       const batch = await this.batches.getByIdAsync(batchId);
-      if (!batch || !invoiceReviewFlowOfBatch(batch)) {
+      const reviewFlow = batch ? invoiceReviewFlowOfBatch(batch) : null;
+      if (!batch || !reviewFlow) {
         return;
       }
       const journals = [
@@ -497,6 +501,9 @@ export class PostCustomerPaymentJournalDFOProcessor extends WorkerHost {
         const report = await this.yardSettlement.settleJournal({
           company: batch.company,
           journalBatchNumber,
+          settlementRule: reviewFlow.settlementRule,
+          crossCurrencyEnabled:
+            reviewFlow.flow === 'SHIPLINK' && isShiplinkCrossCurrencyEnabled(),
         });
         const blocked = report.problems.length > 0 || report.failed > 0;
         await this.logs.emit({

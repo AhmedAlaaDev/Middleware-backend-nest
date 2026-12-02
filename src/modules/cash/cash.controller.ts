@@ -475,6 +475,30 @@ export class CashController {
     }
   }
 
+  /** Reviewed invoices (with the ShipLink settlement proposal) of the upload behind a batch. */
+  @Get('CashIn-Yard-Invoice-Batches/:batchId/invoices')
+  @ApiOperation({
+    summary: 'Get one page of reviewed invoices for the upload behind a batch',
+  })
+  public async getYardInvoiceBatchLines(
+    @Param('batchId') batchId: string,
+    @Query('page') page: string | undefined,
+    @Query('pageSize') pageSize: string | undefined,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    assertYardInvoiceEnabled();
+    try {
+      return await this.yardInvoiceSubmit.getLinesByBatch(
+        batchId,
+        requireYardInvoiceUser(req),
+        Math.max(1, Number(page ?? 1) || 1),
+        Math.max(1, Math.min(Number(pageSize ?? 100) || 100, 500)),
+      );
+    } catch (error) {
+      throw mapYardInvoiceError(error);
+    }
+  }
+
   /**
    * Mark existing vendor-payment journal lines from a D365 Excel export.
    * Every row is checked against the live journal line and open invoice before

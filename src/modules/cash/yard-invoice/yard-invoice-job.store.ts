@@ -57,6 +57,8 @@ export interface YardInvoiceLinePage {
 export abstract class YardInvoiceJobStore {
   abstract create(record: NewYardInvoiceJob): Promise<YardInvoiceJobRecord>;
   abstract findById(id: string): Promise<YardInvoiceJobRecord | null>;
+  /** The job that created a batch (batchId is unique across jobs). */
+  abstract findByBatchId(batchId: string): Promise<YardInvoiceJobRecord | null>;
   /**
    * Atomically moves the job from one of `from` to `to`. Returns the updated
    * record, or null when the job is not in an allowed status. This is the
@@ -102,6 +104,13 @@ export class MongoYardInvoiceJobStore extends YardInvoiceJobStore {
 
   public async findById(id: string): Promise<YardInvoiceJobRecord | null> {
     const doc = await this.model.findById(id).lean().exec();
+    return doc ? toRecord(doc as unknown as Record<string, unknown>) : null;
+  }
+
+  public async findByBatchId(
+    batchId: string,
+  ): Promise<YardInvoiceJobRecord | null> {
+    const doc = await this.model.findOne({ batchId }).lean().exec();
     return doc ? toRecord(doc as unknown as Record<string, unknown>) : null;
   }
 

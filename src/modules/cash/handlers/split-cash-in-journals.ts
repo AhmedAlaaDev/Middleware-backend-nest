@@ -5,6 +5,13 @@ import {
   IEnhancedRecordPosition,
 } from '@/modules/data-batch/interfaces/data-enhanced-record.interface';
 
+/**
+ * Largest Cash In journal posted as one job group. A group is stored as one MongoDB
+ * document, and MongoDB refuses a document over 16 MB, so a larger journal is split.
+ * Project rule: at most 1,000 lines per batch.
+ */
+export const CASH_IN_MAX_LINES_PER_JOURNAL = 1000;
+
 type CashRecord = IDataEnhancedRecord<CashEntryDynDataModel>;
 
 export interface SplitCashInJournals {
@@ -74,4 +81,18 @@ function sharesVoucher(records: CashRecord[]): boolean {
       String(record.data.SafeType ?? '').trim() ===
       CREDIT_NOTE_SETTLEMENT_SAFE_TYPE,
   );
+}
+
+/** Number of Finance journals that posting these Cash In lines will create. */
+export function countCashInJournals(lines: CashEntryDynDataModel[]): number {
+  const journals = new Map<string, CashRecord[]>();
+  for (const data of lines) {
+    const journalNumber = String(data.JournalBatchNumber ?? '').trim();
+    if (!journalNumber) continue;
+    const records = journals.get(journalNumber) ?? [];
+    records.push({ data } as CashRecord);
+    journals.set(journalNumber, records);
+  }
+  return splitCashInJournals(journals, CASH_IN_MAX_LINES_PER_JOURNAL).journals
+    .size;
 }

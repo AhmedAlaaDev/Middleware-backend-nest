@@ -9,6 +9,12 @@ import {
   YardOffsetAccountResolution,
   offsetRequestKey,
 } from './yard-invoice-account.resolver';
+import {
+  buildConversion,
+  conversionKey,
+  D365RateRow,
+  YardConversionResult,
+} from './yard-invoice-currency';
 import { parseDecimalToMicro } from './yard-invoice-decimal';
 import { YardInvoiceEnrichmentService } from './yard-invoice-enrichment.service';
 import {
@@ -23,6 +29,7 @@ import {
   YardInvoicePreviewService,
   YardInvoiceReviewLine,
 } from './yard-invoice-preview.service';
+import { YardInvoiceRateResolver } from './yard-invoice-rate.resolver';
 import {
   YARD_INVOICE_STALE_MS,
   YardInvoiceSubmitService,
@@ -71,6 +78,10 @@ class MemoryJobStore extends YardInvoiceJobStore {
   }
   findById(id: string): Promise<YardInvoiceJobRecord | null> {
     const r = this.records.get(id);
+    return Promise.resolve(r ? { ...r } : null);
+  }
+  findByBatchId(batchId: string): Promise<YardInvoiceJobRecord | null> {
+    const r = [...this.records.values()].find((x) => x.batchId === batchId);
     return Promise.resolve(r ? { ...r } : null);
   }
   claim(
@@ -154,13 +165,41 @@ async function setup(
     account?: YardOffsetAccountResolution;
     pollBatchStatus?: DataBatchStatus;
     processorErrors?: string[];
+    /** The real processor reorders lines; true makes the fake do the same. */
+    reorderLines?: boolean;
+    flow?: 'YARD' | 'SHIPLINK';
+    openBalance?: string;
+    /** Currency of the D365 invoice (default EGP, the accounting currency). */
+    invoiceCurrency?: string;
+    /** D365 ExchangeRates rows served to the rate reader. */
+    rates?: D365RateRow[];
+    /** CustTrans AmountCur / AmountMST of the invoice as booked. */
+    booking?: { amountCur: string; amountMst: string };
   } = {},
 ) {
   const store = new MemoryJobStore();
   const state: {
     lookup: (inv: string) => YardInvoiceLookupResult;
     account: YardOffsetAccountResolution;
-  } = { lookup: FOUND, account: options.account ?? ACCOUNT_OK };
+  } = {
+    lookup: (invoice) => {
+      const result = FOUND(invoice);
+      if (options.openBalance && result.status === 'FOUND') {
+        result.metadata.openBalance = parseDecimalToMicro(options.openBalance);
+      }
+      if (options.invoiceCurrency && result.status === 'FOUND') {
+        result.metadata.currencyCode = options.invoiceCurrency;
+      }
+      if (options.booking && result.status === 'FOUND') {
+        result.metadata.booking = {
+          amountCur: parseDecimalToMicro(options.booking.amountCur),
+          amountMst: parseDecimalToMicro(options.booking.amountMst),
+        };
+      }
+      return result;
+    },
+    account: options.account ?? ACCOUNT_OK,
+  };
   const enrichment = {
     resolveInvoices: jest.fn((_c: string, invoices: string[]) =>
       Promise.resolve(new Map(invoices.map((inv) => [inv, state.lookup(inv)]))),
@@ -174,24 +213,62 @@ async function setup(
         ),
     ),
   } as unknown as YardInvoiceAccountResolver;
-  const preview = new YardInvoicePreviewService(enrichment, accounts);
+  const rateRows = options.rates ?? JULY_RATES;
+  const rates = {
+    resolve: jest.fn(
+      (
+        _c: string,
+        requests: {
+          paymentCurrency: string;
+          invoiceCurrency: string;
+          date: string;
+        }[],
+      ) =>
+        Promise.resolve(
+          new Map<string, YardConversionResult>(
+            requests.map((r) => [
+              conversionKey(r.paymentCurrency, r.invoiceCurrency, r.date),
+              buildConversion({
+                ...r,
+                accountingCurrency: 'EGP',
+                rateType: 'Default',
+                rows: rateRows,
+              }),
+            ]),
+          ),
+        ),
+    ),
+  };
+  const preview = new YardInvoicePreviewService(
+    enrichment,
+    accounts,
+    rates as unknown as YardInvoiceRateResolver,
+  );
 
   const processorState: { errors: string[] } = {
     errors: options.processorErrors ?? [],
   };
   const processor = {
-    formatAndEnrichAsync: jest.fn((rows: Record<string, unknown>[]) =>
-      Promise.resolve(
-        rows.map((row) => ({ ...row, GetErrors: () => [] as string[] })),
-      ),
-    ),
+    formatAndEnrichAsync: jest.fn((rows: Record<string, unknown>[]) => {
+      const lines = rows.map((row) => ({
+        ...row,
+        SourceIds: [String(row.UniqueId)],
+        GetErrors: () => [] as string[],
+      }));
+      return Promise.resolve(options.reorderLines ? lines.reverse() : lines);
+    }),
     validateAsync: jest.fn((lines: Record<string, unknown>[]) =>
       Promise.resolve(
-        lines.map((l) => ({
-          ...l,
-          GetErrors: () => processorState.errors,
-          AddError: () => undefined,
-        })),
+        lines.map((l) => {
+          const added: string[] = [];
+          return {
+            ...l,
+            GetErrors: () => [...processorState.errors, ...added],
+            AddError: (property: string, message: string) => {
+              added.push(`${property}: ${message}`);
+            },
+          };
+        }),
       ),
     ),
   };
@@ -255,6 +332,7 @@ async function setup(
     fileName: 'Yards-Shiplink.xlsx',
     companyId: 'm-p',
     user: USER,
+    flow: options.flow,
   });
   await waitFor(
     () =>
@@ -274,7 +352,27 @@ async function setup(
     commandBus,
     accounts,
     enrichment,
+    rates,
   };
+}
+
+/** D365 M-P Default rates for July 2026 (monthly periods, conversion factor One). */
+const JULY_RATES: D365RateRow[] = [
+  {
+    FromCurrency: 'USD',
+    ToCurrency: 'EGP',
+    RateTypeName: 'Default',
+    Rate: 48.75,
+    ConversionFactor: 'One',
+    StartDate: '2026-07-01T00:00:00Z',
+    EndDate: '2026-07-31T00:00:00Z',
+  },
+];
+
+function batchRows(ctx: { dataBatchService: { createAsync: jest.Mock } }) {
+  const calls = ctx.dataBatchService.createAsync.mock
+    .calls as unknown as unknown[][];
+  return calls[0][4] as Record<string, unknown>[];
 }
 
 describe('YardInvoiceSubmitService: background review', () => {
@@ -485,6 +583,415 @@ describe('YardInvoiceSubmitService: submit', () => {
     expect(ctx.store.records.get(ctx.jobId)?.lastError).toBeNull();
     expect(ctx.dataBatchService.createAsync).toHaveBeenCalledTimes(1);
     expect(ctx.commandBus.execute).not.toHaveBeenCalled();
+  });
+
+  it('puts each error on its own line, with its file rows, when the processor reorders lines', async () => {
+    const ctx = await setup({
+      reorderLines: true,
+      rows: [
+        baseRow({ PaymentSerial: 'PS-1', InvoiceNumber: '000061156/YD' }),
+        // File rows 3 and 4: one invoice whose rows disagree on the safe.
+        baseRow({ PaymentSerial: 'PS-2', InvoiceNumber: '000061157/YD' }),
+        baseRow({
+          PaymentSerial: 'PS-3',
+          InvoiceNumber: '000061157/YD',
+          SAFE_BankAccount: 'Safe B',
+        }),
+        baseRow({ PaymentSerial: 'PS-4', InvoiceNumber: '000061158/YD' }),
+      ],
+    });
+
+    const calls = ctx.dataBatchService.createAsync.mock
+      .calls as unknown as unknown[][];
+    const lines = calls[0][5] as {
+      INVOICE: string;
+      UploadFileRows?: string[];
+      GetErrors: () => string[];
+    }[];
+    const withErrors = lines.filter((line) => line.GetErrors().length > 0);
+
+    expect(withErrors.map((line) => line.INVOICE)).toEqual(['000061157/YD']);
+    expect(withErrors[0].UploadFileRows).toEqual(['3', '4']);
+    expect(withErrors[0].GetErrors().join(' ')).toContain(
+      'different SAFE_BankAccount: row 3 = "Safe A"; row 4 = "Safe B"',
+    );
+    expect(
+      lines.filter((line) => line.UploadFileRows !== undefined),
+    ).toHaveLength(1);
+  });
+
+  it('ShipLink: posts the full cash received for an overpaid invoice, one line per payment and no adjustment line', async () => {
+    const ctx = await setup({
+      flow: 'SHIPLINK',
+      openBalance: '11.40',
+      rows: [
+        baseRow({
+          PaymentSerial: 'PS-1',
+          'PaymentNet Total': '12',
+          InvoiceNumber: '000014564/Inv-SH',
+        }),
+      ],
+    });
+    const job = ctx.store.records.get(ctx.jobId)!;
+    expect(job).toMatchObject({ status: 'PREVIEWED', canSubmit: true });
+
+    const calls = ctx.dataBatchService.createAsync.mock
+      .calls as unknown as unknown[][];
+    const rows = calls[0][4] as Record<string, unknown>[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      INVOICE: '000014564/Inv-SH',
+      CREDITAMOUNT: 12,
+      DEBITAMOUNT: 0,
+      CURRENCYCODE: 'EGP',
+      ACCOUNTTYPE: 'Cust',
+    });
+    const lines = calls[0][5] as { GetErrors: () => string[] }[];
+    expect(lines.flatMap((line) => line.GetErrors())).toEqual([]);
+  });
+
+  it('ShipLink: 1568.00 received for 1567.50 open is previewed as 1567.50 applied and 0.50 left on the receipt', async () => {
+    const ctx = await setup({
+      flow: 'SHIPLINK',
+      openBalance: '1567.50',
+      rows: [
+        baseRow({
+          PaymentSerial: 'PS-1',
+          'PaymentNet Total': '1568.00',
+          InvoiceNumber: '000018330/Inv-SH',
+        }),
+      ],
+    });
+    expect(ctx.store.records.get(ctx.jobId)).toMatchObject({
+      status: 'PREVIEWED',
+      canSubmit: true,
+      batchId: 'batch-1',
+    });
+    const page = await ctx.service.getLinesByBatch('batch-1', USER, 1, 50);
+    expect(page.items[0].settlement).toMatchObject({
+      kind: 'OVERPAYMENT',
+      paymentCurrency: 'EGP',
+      paymentTotal: '1568.00',
+      openBalance: '1567.50',
+      applied: '1567.50',
+      invoiceRemaining: '0.00',
+      receiptExcess: '0.50',
+      rate: null,
+    });
+    expect(batchRows(ctx)[0]).toMatchObject({
+      CREDITAMOUNT: 1568,
+      CURRENCYCODE: 'EGP',
+      EXCHANGERATE: 0,
+    });
+  });
+
+  it('ShipLink: a USD receipt for a USD invoice carries the D365 payment-date rate instead of a defaulted one', async () => {
+    const ctx = await setup({
+      flow: 'SHIPLINK',
+      invoiceCurrency: 'USD',
+      openBalance: '11.40',
+      rows: [
+        baseRow({
+          PaymentSerial: 'PS-1',
+          'PaymentNet Total': '12',
+          PaymentCurrency: 'USD',
+          InvoiceNumber: '000016074/Inv-SH',
+        }),
+      ],
+    });
+    expect(ctx.store.records.get(ctx.jobId)).toMatchObject({ canSubmit: true });
+    expect(batchRows(ctx)[0]).toMatchObject({
+      CREDITAMOUNT: 12,
+      CURRENCYCODE: 'USD',
+      EXCHANGERATE: 4875,
+    });
+    expect(ctx.rates.resolve).toHaveBeenCalledWith('m-p', [
+      {
+        invoiceNumber: '000016074/Inv-SH',
+        paymentCurrency: 'USD',
+        invoiceCurrency: 'USD',
+        date: '2026-07-15',
+      },
+    ]);
+  });
+
+  it('ShipLink: a USD receipt is blocked, not posted at 1:1, when D365 has no USD rate for the payment date', async () => {
+    const ctx = await setup({
+      flow: 'SHIPLINK',
+      invoiceCurrency: 'USD',
+      openBalance: '12',
+      rates: [],
+      rows: [
+        baseRow({
+          PaymentSerial: 'PS-1',
+          'PaymentNet Total': '12',
+          PaymentCurrency: 'USD',
+          InvoiceNumber: '000016074/Inv-SH',
+        }),
+      ],
+    });
+    expect(ctx.store.records.get(ctx.jobId)).toMatchObject({
+      canSubmit: false,
+    });
+    const page = await ctx.service.getLinesByBatch('batch-1', USER, 1, 50);
+    expect(page.items[0].errors).toContain(
+      'exchange rate: D365 has no Default exchange rate between USD and EGP valid on 2026-07-15',
+    );
+  });
+
+  describe('ShipLink cross-currency receipts', () => {
+    const previous = process.env.SHIPLINK_CROSS_CURRENCY_ENABLED;
+    afterEach(() => {
+      if (previous === undefined)
+        delete process.env.SHIPLINK_CROSS_CURRENCY_ENABLED;
+      else process.env.SHIPLINK_CROSS_CURRENCY_ENABLED = previous;
+    });
+    const egpForUsd = (amount: string) => ({
+      flow: 'SHIPLINK' as const,
+      invoiceCurrency: 'USD',
+      openBalance: '10',
+      rows: [
+        baseRow({
+          PaymentSerial: 'PS-1',
+          'PaymentNet Total': amount,
+          PaymentCurrency: 'EGP',
+          InvoiceNumber: '000013639/Inv-SH',
+        }),
+      ],
+    });
+
+    it('are blocked while SHIPLINK_CROSS_CURRENCY_ENABLED is off', async () => {
+      delete process.env.SHIPLINK_CROSS_CURRENCY_ENABLED;
+      const ctx = await setup(egpForUsd('520'));
+      expect(ctx.store.records.get(ctx.jobId)).toMatchObject({
+        canSubmit: false,
+      });
+      const page = await ctx.service.getLinesByBatch('batch-1', USER, 1, 50);
+      expect(page.items[0].errors.join(' ')).toMatch(
+        /payment currency EGP differs from invoice currency USD/,
+      );
+    });
+
+    it('post the cash received in EGP and preview USD 10 applied with EGP 32.50 left on the receipt', async () => {
+      process.env.SHIPLINK_CROSS_CURRENCY_ENABLED = 'true';
+      const ctx = await setup(egpForUsd('520'));
+      expect(ctx.store.records.get(ctx.jobId)).toMatchObject({
+        canSubmit: true,
+      });
+      expect(batchRows(ctx)).toEqual([
+        expect.objectContaining({
+          INVOICE: '000013639/Inv-SH',
+          CREDITAMOUNT: 520,
+          DEBITAMOUNT: 0,
+          CURRENCYCODE: 'EGP',
+          EXCHANGERATE: 0,
+          ACCOUNTTYPE: 'Cust',
+        }),
+      ]);
+      const page = await ctx.service.getLinesByBatch('batch-1', USER, 1, 50);
+      expect(page.items[0].settlement).toMatchObject({
+        kind: 'OVERPAYMENT',
+        paymentTotal: '520.00',
+        paymentCurrency: 'EGP',
+        invoiceCurrency: 'USD',
+        openBalance: '10.00',
+        paymentInInvoiceCurrency: '10.67',
+        applied: '10.00',
+        invoiceRemaining: '0.00',
+        receiptExcess: '32.50',
+        rate: { crossRate: '0.0205128205', effectiveDate: '2026-07-15' },
+      });
+    });
+
+    it('preview a cross-currency partial payment with the remainder open on the invoice', async () => {
+      process.env.SHIPLINK_CROSS_CURRENCY_ENABLED = 'true';
+      const ctx = await setup(egpForUsd('300'));
+      const page = await ctx.service.getLinesByBatch('batch-1', USER, 1, 50);
+      expect(page.items[0].settlement).toMatchObject({
+        kind: 'PARTIAL',
+        applied: '6.15',
+        invoiceRemaining: '3.85',
+        receiptExcess: '0.00',
+      });
+    });
+
+    it('refuse to submit when the rate changed in D365 after review', async () => {
+      process.env.SHIPLINK_CROSS_CURRENCY_ENABLED = 'true';
+      const ctx = await setup(egpForUsd('300'));
+      ctx.rates.resolve.mockImplementation(((
+        _c: string,
+        requests: {
+          paymentCurrency: string;
+          invoiceCurrency: string;
+          date: string;
+        }[],
+      ) =>
+        Promise.resolve(
+          new Map(
+            requests.map((r) => [
+              conversionKey(r.paymentCurrency, r.invoiceCurrency, r.date),
+              buildConversion({
+                ...r,
+                accountingCurrency: 'EGP',
+                rateType: 'Default',
+                rows: [{ ...JULY_RATES[0], Rate: 49 }],
+              }),
+            ]),
+          ),
+        )) as never);
+      await ctx.service.submit(ctx.jobId, ctx.buffer, USER);
+      await waitFor(
+        () => ctx.store.records.get(ctx.jobId)?.status === 'PREVIEWED',
+      );
+      expect(ctx.store.records.get(ctx.jobId)?.lastError).toMatch(
+        /changed since review/,
+      );
+      expect(ctx.commandBus.execute).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ShipLink EUR receipt for a USD invoice', () => {
+    const previous = process.env.SHIPLINK_CROSS_CURRENCY_ENABLED;
+    beforeEach(() => {
+      process.env.SHIPLINK_CROSS_CURRENCY_ENABLED = 'true';
+    });
+    afterEach(() => {
+      if (previous === undefined)
+        delete process.env.SHIPLINK_CROSS_CURRENCY_ENABLED;
+      else process.env.SHIPLINK_CROSS_CURRENCY_ENABLED = previous;
+    });
+    /** July 2026 Default rates: 1 EUR = 55 EGP, 1 USD = 50 EGP (1 EUR = 1.10 USD). */
+    const EUR_USD_RATES: D365RateRow[] = [
+      { ...JULY_RATES[0], FromCurrency: 'EUR', Rate: 55 },
+      { ...JULY_RATES[0], FromCurrency: 'USD', Rate: 50 },
+    ];
+    const eurForUsd = (eur: string, amountMst = '5280') => ({
+      flow: 'SHIPLINK' as const,
+      invoiceCurrency: 'USD',
+      openBalance: '110',
+      rates: EUR_USD_RATES,
+      booking: { amountCur: '110', amountMst },
+      rows: [
+        baseRow({
+          PaymentSerial: 'PS-1',
+          'PaymentNet Total': eur,
+          PaymentCurrency: 'EUR',
+          InvoiceNumber: '000020001/OF-SH',
+        }),
+      ],
+    });
+    const preview = async (ctx: Awaited<ReturnType<typeof setup>>) =>
+      (await ctx.service.getLinesByBatch('batch-1', USER, 1, 50)).items[0];
+
+    it.each([
+      ['100', 'EXACT', '110.00', '0.00', '0.00', '220.00'],
+      ['90', 'PARTIAL', '99.00', '11.00', '0.00', '198.00'],
+      ['110', 'OVERPAYMENT', '110.00', '0.00', '10.00', '220.00'],
+    ])(
+      'EUR %s: one EUR receipt line at 55.00, previewed as %s (USD %s applied, USD %s open, EUR %s on the receipt, EGP %s gain)',
+      async (eur, kind, applied, remaining, excess, fx) => {
+        const ctx = await setup(eurForUsd(eur));
+        expect(ctx.store.records.get(ctx.jobId)).toMatchObject({
+          canSubmit: true,
+        });
+        // The outgoing payload is the receipt only: the EUR received, at the
+        // EUR payment-date rate, against the USD invoice. No intermediate line.
+        expect(batchRows(ctx)).toEqual([
+          expect.objectContaining({
+            INVOICE: '000020001/OF-SH',
+            ACCOUNTTYPE: 'Cust',
+            CREDITAMOUNT: Number(eur),
+            DEBITAMOUNT: 0,
+            CURRENCYCODE: 'EUR',
+            EXCHANGERATE: 5500,
+          }),
+        ]);
+        const line = await preview(ctx);
+        expect(line.settlement).toMatchObject({
+          kind,
+          paymentCurrency: 'EUR',
+          paymentTotal: Number(eur).toFixed(2),
+          invoiceCurrency: 'USD',
+          openBalance: '110.00',
+          applied,
+          invoiceRemaining: remaining,
+          receiptExcess: excess,
+          rate: {
+            crossRate: '1.1',
+            paymentToAccounting: '55',
+            invoiceToAccounting: '50',
+            accountingCurrency: 'EGP',
+            rateType: 'Default',
+            effectiveDate: '2026-07-15',
+          },
+          accounting: { realizedFx: fx, direction: 'GAIN' },
+        });
+        expect(line.warnings.join(' ')).toMatch(
+          new RegExp(
+            `realized exchange gain of ${fx} EGP .* the upload carries no exchange-difference line`,
+          ),
+        );
+      },
+    );
+
+    it('previews an EGP 220 loss for an invoice booked at 52.00', async () => {
+      const ctx = await setup(eurForUsd('100', '5720'));
+      expect((await preview(ctx)).settlement?.accounting).toMatchObject({
+        appliedAtPaymentRate: '5500.00',
+        appliedAtBookedRate: '5720.00',
+        realizedFx: '-220.00',
+        direction: 'LOSS',
+      });
+    });
+
+    it('blocks the row, naming the missing rate, when D365 has no EUR rate for the payment date', async () => {
+      const ctx = await setup({
+        ...eurForUsd('100'),
+        rates: [EUR_USD_RATES[1]],
+      });
+      expect(ctx.store.records.get(ctx.jobId)).toMatchObject({
+        canSubmit: false,
+      });
+      expect((await preview(ctx)).errors).toContain(
+        'exchange rate: D365 has no Default exchange rate between EUR and EGP valid on 2026-07-15',
+      );
+    });
+
+    it('refuses to submit when the open balance changed in D365 after review', async () => {
+      const ctx = await setup(eurForUsd('100'));
+      const lookup = ctx.state.lookup;
+      ctx.state.lookup = (invoice) => {
+        const result = lookup(invoice);
+        if (result.status === 'FOUND') {
+          result.metadata.openBalance = parseDecimalToMicro('60');
+        }
+        return result;
+      };
+      await ctx.service.submit(ctx.jobId, ctx.buffer, USER);
+      await waitFor(
+        () => ctx.store.records.get(ctx.jobId)?.status === 'PREVIEWED',
+      );
+      expect(ctx.store.records.get(ctx.jobId)?.lastError).toMatch(
+        /changed since review/,
+      );
+      expect(ctx.commandBus.execute).not.toHaveBeenCalled();
+    });
+  });
+
+  it('Yard: the same overpaid invoice stays blocked', async () => {
+    const ctx = await setup({
+      openBalance: '11.40',
+      rows: [
+        baseRow({
+          PaymentSerial: 'PS-1',
+          'PaymentNet Total': '12',
+          InvoiceNumber: '000014564/Inv-SH',
+        }),
+      ],
+    });
+    expect(ctx.store.records.get(ctx.jobId)).toMatchObject({
+      canSubmit: false,
+    });
   });
 
   it('marks SUBMIT_FAILED when queueing fails, and a retry re-queues the same batch', async () => {

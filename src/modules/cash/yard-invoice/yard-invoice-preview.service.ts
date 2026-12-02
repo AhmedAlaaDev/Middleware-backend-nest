@@ -1,7 +1,6 @@
-import { isYardCreditNotesEnabled } from './yard-invoice-flow';
 import { createHash, randomUUID } from 'crypto';
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 
 import {
   YardInvoiceAccountResolver,
@@ -13,10 +12,20 @@ import {
   YardInvoiceAggregationIssue,
   YardInvoiceGroup,
 } from './yard-invoice-aggregation';
+import {
+  conversionKey,
+  YardConversionResult,
+  YardSettlementProposal,
+} from './yard-invoice-currency';
 import { microToString, Micro } from './yard-invoice-decimal';
 import { YardInvoiceEnrichmentService } from './yard-invoice-enrichment.service';
+import {
+  InvoiceSettlementRule,
+  isYardCreditNotesEnabled,
+} from './yard-invoice-flow';
 import { YardInvoiceLookupResult } from './yard-invoice-lookup.types';
 import { YardPostingAdapterInput } from './yard-invoice-posting-adapter';
+import { YardInvoiceRateResolver } from './yard-invoice-rate.resolver';
 import { YardRecordIssue, YardUploadFormat } from './yard-invoice-record';
 import {
   validateYardInvoiceGroups,
@@ -90,7 +99,15 @@ export interface YardInvoiceReviewLine {
   paymentType: string;
   paymentDate: string;
   safeBankAccount: string;
+  /** Distinct references joined by " | " (display). */
   paymentReference: string;
+  /** One receipt line per entry when an invoice is paid under several references. */
+  payments: {
+    paymentReference: string;
+    paymentSerials: string[];
+    rawTotal: string;
+    roundedTotal: string;
+  }[];
   rawTotal: string;
   roundedTotal: string;
   roundingChange: string;
@@ -112,6 +129,11 @@ export interface YardInvoiceReviewLine {
     accountType: string | null;
     message: string;
   } | null;
+  /**
+   * ShipLink: payment and invoice amounts in their own currencies, the rate,
+   * the amount applied and what stays open. Null for Yard and blocked invoices.
+   */
+  settlement: YardSettlementProposal | null;
   errors: string[];
   warnings: string[];
 }
@@ -132,6 +154,7 @@ export class YardInvoicePreviewService {
   constructor(
     private readonly enrichment: YardInvoiceEnrichmentService,
     private readonly accounts: YardInvoiceAccountResolver,
+    @Optional() private readonly rates?: YardInvoiceRateResolver,
   ) {}
 
   /**
@@ -144,6 +167,9 @@ export class YardInvoicePreviewService {
     fileName: string;
     companyId: string;
     maxTemplateRows?: number;
+    settlementRule?: InvoiceSettlementRule;
+    /** SETTLE_AVAILABLE: accept a payment currency other than the invoice's. */
+    crossCurrencyEnabled?: boolean;
   }): Promise<YardInvoiceReview> {
     const correlationId = randomUUID();
     const company = requireCompanyCode(input.companyId);
@@ -180,12 +206,20 @@ export class YardInvoicePreviewService {
       if (resolution) offsetAccounts.set(group.invoiceNumber, resolution);
     }
 
+    const conversions =
+      input.settlementRule === 'SETTLE_AVAILABLE'
+        ? await this.resolveConversions(company, found, lookups)
+        : undefined;
+
     const validation = validateYardInvoiceGroups({
       groups: aggregation.groups,
       lookups,
       offsetAccounts,
       templateIssues: parsed.issues,
       aggregationIssues: aggregation.issues,
+      settlementRule: input.settlementRule,
+      conversions,
+      crossCurrencyEnabled: input.crossCurrencyEnabled,
     });
 
     this.logger.log(
@@ -220,6 +254,49 @@ export class YardInvoicePreviewService {
     };
   }
 
+  /**
+   * D365 rates for each found invoice: payment currency to the accounting
+   * currency (the receipt's rate) and invoice currency to the accounting
+   * currency, both on the payment date. Read-only.
+   */
+  private async resolveConversions(
+    company: string,
+    groups: YardInvoiceGroup[],
+    lookups: Map<string, YardInvoiceLookupResult>,
+  ): Promise<Map<string, YardConversionResult>> {
+    const byInvoice = new Map<string, YardConversionResult>();
+    const requests = groups.flatMap((group) => {
+      const lookup = lookups.get(group.invoiceNumber);
+      if (lookup?.status !== 'FOUND') return [];
+      return [
+        {
+          invoiceNumber: group.invoiceNumber,
+          paymentCurrency: group.currencyCode,
+          invoiceCurrency: lookup.metadata.currencyCode,
+          date: group.paymentDate,
+        },
+      ];
+    });
+    if (requests.length === 0) return byInvoice;
+    if (!this.rates) {
+      for (const r of requests) {
+        byInvoice.set(r.invoiceNumber, {
+          status: 'ERROR',
+          message: 'the exchange-rate reader is not available',
+        });
+      }
+      return byInvoice;
+    }
+    const results = await this.rates.resolve(company, requests);
+    for (const r of requests) {
+      const result = results.get(
+        conversionKey(r.paymentCurrency, r.invoiceCurrency, r.date),
+      );
+      if (result) byInvoice.set(r.invoiceNumber, result);
+    }
+    return byInvoice;
+  }
+
   /** Inputs for the posting adapter. Only valid when the review can submit. */
   public toPostingInputs(review: YardInvoiceReview): YardPostingAdapterInput[] {
     if (!review.validation.canSubmit) {
@@ -239,6 +316,7 @@ export class YardInvoicePreviewService {
         group,
         metadata: check.metadata,
         offsetAccount: check.offsetAccount,
+        receiptExchangeRate: check.receiptExchangeRate,
       };
     });
   }
@@ -333,6 +411,12 @@ export class YardInvoicePreviewService {
         paymentDate: group.paymentDate,
         safeBankAccount: group.safeBankAccount,
         paymentReference: group.paymentReference,
+        payments: group.payments.map((payment) => ({
+          paymentReference: payment.paymentReference,
+          paymentSerials: payment.paymentSerials,
+          rawTotal: payment.rawTotalText,
+          roundedTotal: payment.roundedTotalText,
+        })),
         rawTotal: group.rawTotalText,
         roundedTotal: group.roundedTotalText,
         roundingChange: group.roundingChangeText,
@@ -357,6 +441,7 @@ export class YardInvoicePreviewService {
               message: check.offsetAccount.message,
             }
           : null,
+        settlement: check?.settlement ?? null,
         errors: check?.errors ?? ['invoice was not validated'],
         warnings: check?.warnings ?? [],
       };
@@ -400,6 +485,18 @@ export function hashPayload(
         voucher: metadata?.voucher ?? null,
         offsetAccountType: account?.accountType ?? null,
         offsetAccountStatus: account?.status ?? null,
+        // ShipLink only, so a Yard hash is unchanged: the open balance, rate and
+        // applied amounts the reviewer saw must still hold at submit.
+        ...(check?.settlement
+          ? {
+              settlement: {
+                openBalance: check.settlement.openBalance,
+                applied: check.settlement.applied,
+                crossRate: check.settlement.rate?.crossRate ?? null,
+                receiptExchangeRate: check.receiptExchangeRate,
+              },
+            }
+          : {}),
       };
     });
   return createHash('sha256')

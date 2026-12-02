@@ -1,5 +1,8 @@
 import { YardOffsetAccountResolution } from './yard-invoice-account.resolver';
-import { YardInvoiceGroup } from './yard-invoice-aggregation';
+import {
+  YardInvoiceGroup,
+  YardInvoicePayment,
+} from './yard-invoice-aggregation';
 import { microToString } from './yard-invoice-decimal';
 import {
   YardInvoiceLookupResult,
@@ -24,7 +27,9 @@ import { EntryRawDataModel } from '@/modules/entry-processor/models';
  *   OFFSETFINTAGDISPLAYVALUE    same invoice tag (assumption to confirm)
  *   CREDITAMOUNT                consolidated rounded total (receipt)
  *   DEBITAMOUNT                 0
- *   CURRENCYCODE                invoice currency (validated = upload currency)
+ *   CURRENCYCODE                payment currency (the cash received)
+ *   EXCHANGERATE                D365 payment-date rate x100 read at review
+ *                               (ShipLink); 0 lets the processor resolve it (Yard)
  *   TRANSDATE                   template PaymentDate (YYYY-MM-DD)
  *   INVOICE                     template InvoiceNumber (exact text)
  *   PAYMENTID                   first PaymentSerial by source row; all serials
@@ -48,10 +53,17 @@ export interface YardPostingAdapterInput {
   group: YardInvoiceGroup;
   metadata: YardInvoiceMetadata;
   offsetAccount: YardOffsetAccountResolution;
+  /** Journal ExchangeRate (x100) of the receipt; 0 or absent: processor resolves it. */
+  receiptExchangeRate?: number;
 }
 
 export class YardPostingAdapterError extends Error {}
 
+/**
+ * One Cash-In row per payment of each invoice. An invoice paid under two
+ * references yields two rows with the same INVOICE and their own PAYMENTREFERENCE.
+ * Line numbers run 1..n across the whole output.
+ */
 export function buildYardCashInSourceRows(
   inputs: YardPostingAdapterInput[],
   receiptPrefix = 'Yard receipt ',
@@ -63,79 +75,102 @@ export function buildYardCashInSourceRows(
   const rows: EntryRawDataModel[] = [];
   const mapping: YardPostingSourceMapping[] = [];
 
-  inputs.forEach((input, index) => {
-    const { group, metadata, offsetAccount } = input;
-    if (offsetAccount.status !== 'OK' || !offsetAccount.accountType) {
-      throw new YardPostingAdapterError(
-        `invoice ${group.invoiceNumber}: offset account not validated (${offsetAccount.status})`,
+  for (const input of inputs) {
+    for (const payment of input.group.payments) {
+      rows.push(
+        buildYardCashInPaymentRow(
+          input,
+          payment,
+          rows.length + 1,
+          receiptPrefix,
+          creditNotePrefix,
+        ),
       );
+      mapping.push({
+        rowIndex: rows.length - 1,
+        invoiceNumber: input.group.invoiceNumber,
+        sourceRefs: [...payment.sourceRefs],
+        paymentSerials: [...payment.paymentSerials],
+        roundedTotalText: payment.roundedTotalText,
+      });
     }
-    if (metadata.invoiceNumber !== group.invoiceNumber) {
-      throw new YardPostingAdapterError(
-        `invoice ${group.invoiceNumber}: metadata belongs to another invoice`,
-      );
-    }
-    if (
-      !metadata.customerAccount ||
-      !metadata.financialTagDisplayValue ||
-      !metadata.defaultDimensionDisplayValue
-    ) {
-      throw new YardPostingAdapterError(
-        `invoice ${group.invoiceNumber}: D365 customer, dimension or tag is missing`,
-      );
-    }
-    if (
-      group.isCreditNote ? group.roundedTotal >= 0n : group.roundedTotal <= 0n
-    ) {
-      throw new YardPostingAdapterError(
-        `invoice ${group.invoiceNumber}: consolidated amount must be ${group.isCreditNote ? 'negative for a credit note' : 'positive'}`,
-      );
-    }
-    const amount = Number(
-      microToString(
-        group.isCreditNote ? -group.roundedTotal : group.roundedTotal,
-      ),
-    );
-
-    const lineNumber = index + 1;
-    const row = {
-      UniqueId: lineNumber,
-      LINENUMBER: lineNumber,
-      TRANSDATE: group.paymentDate,
-      DESCRIPTION: `${group.isCreditNote ? creditNotePrefix : receiptPrefix}${group.invoiceNumber}`,
-      ACCOUNTTYPE: 'Cust',
-      ACCOUNTDISPLAYVALUE: metadata.customerAccount,
-      DEFAULTDIMENSIONDISPLAYVALUE: metadata.defaultDimensionDisplayValue,
-      FINTAGDISPLAYVALUE: metadata.financialTagDisplayValue,
-      OFFSETACCOUNTTYPE: offsetAccount.accountType,
-      OFFSETACCOUNTDISPLAYVALUE: offsetAccount.accountDisplayValue,
-      OFFSETFINTAGDISPLAYVALUE: metadata.financialTagDisplayValue,
-      CURRENCYCODE: metadata.currencyCode,
-      EXCHANGERATE: 0,
-      CREDITAMOUNT: group.isCreditNote ? 0 : amount,
-      DEBITAMOUNT: group.isCreditNote ? amount : 0,
-      INVOICE: group.invoiceNumber,
-      PAYMENTID: group.paymentSerials[0] ?? '',
-      PAYMENTREFERENCE: group.paymentReference,
-      VOUCHERTYPE: group.paymentType,
-      VoucherType: group.paymentType,
-      SafeType: 'Customer Collection',
-      DOCUMENT: '',
-      DOCUMENTDATE: group.paymentDate,
-      DUEDATE: '',
-    } as unknown as EntryRawDataModel;
-
-    rows.push(row);
-    mapping.push({
-      rowIndex: index,
-      invoiceNumber: group.invoiceNumber,
-      sourceRefs: [...group.sourceRefs],
-      paymentSerials: [...group.paymentSerials],
-      roundedTotalText: microToString(group.roundedTotal),
-    });
-  });
+  }
 
   return { rows, mapping };
+}
+
+/**
+ * Cash-In row for one payment of a validated invoice. Throws when the invoice
+ * or its payment is not postable; nothing is filled from another row.
+ */
+export function buildYardCashInPaymentRow(
+  input: YardPostingAdapterInput,
+  payment: YardInvoicePayment,
+  lineNumber: number,
+  receiptPrefix = 'Yard receipt ',
+  creditNotePrefix = 'Yard credit note ',
+): EntryRawDataModel {
+  const { group, metadata, offsetAccount } = input;
+  if (offsetAccount.status !== 'OK' || !offsetAccount.accountType) {
+    throw new YardPostingAdapterError(
+      `invoice ${group.invoiceNumber}: offset account not validated (${offsetAccount.status})`,
+    );
+  }
+  if (metadata.invoiceNumber !== group.invoiceNumber) {
+    throw new YardPostingAdapterError(
+      `invoice ${group.invoiceNumber}: metadata belongs to another invoice`,
+    );
+  }
+  if (
+    !metadata.customerAccount ||
+    !metadata.financialTagDisplayValue ||
+    !metadata.defaultDimensionDisplayValue
+  ) {
+    throw new YardPostingAdapterError(
+      `invoice ${group.invoiceNumber}: D365 customer, dimension or tag is missing`,
+    );
+  }
+  if (
+    group.isCreditNote ? payment.roundedTotal >= 0n : payment.roundedTotal <= 0n
+  ) {
+    throw new YardPostingAdapterError(
+      `invoice ${group.invoiceNumber}: consolidated amount must be ${group.isCreditNote ? 'negative for a credit note' : 'positive'}`,
+    );
+  }
+  const amount = Number(
+    microToString(
+      group.isCreditNote ? -payment.roundedTotal : payment.roundedTotal,
+    ),
+  );
+
+  return {
+    UniqueId: lineNumber,
+    LINENUMBER: lineNumber,
+    TRANSDATE: group.paymentDate,
+    DESCRIPTION: `${group.isCreditNote ? creditNotePrefix : receiptPrefix}${group.invoiceNumber}`,
+    ACCOUNTTYPE: 'Cust',
+    ACCOUNTDISPLAYVALUE: metadata.customerAccount,
+    DEFAULTDIMENSIONDISPLAYVALUE: metadata.defaultDimensionDisplayValue,
+    FINTAGDISPLAYVALUE: metadata.financialTagDisplayValue,
+    OFFSETACCOUNTTYPE: offsetAccount.accountType,
+    OFFSETACCOUNTDISPLAYVALUE: offsetAccount.accountDisplayValue,
+    OFFSETFINTAGDISPLAYVALUE: metadata.financialTagDisplayValue,
+    // The receipt is in the currency the cash was received in. For Yard this is
+    // validated to equal the invoice currency.
+    CURRENCYCODE: group.currencyCode,
+    EXCHANGERATE: input.receiptExchangeRate ?? 0,
+    CREDITAMOUNT: group.isCreditNote ? 0 : amount,
+    DEBITAMOUNT: group.isCreditNote ? amount : 0,
+    INVOICE: group.invoiceNumber,
+    PAYMENTID: payment.paymentSerials[0] ?? '',
+    PAYMENTREFERENCE: payment.paymentReference,
+    VOUCHERTYPE: group.paymentType,
+    VoucherType: group.paymentType,
+    SafeType: 'Customer Collection',
+    DOCUMENT: '',
+    DOCUMENTDATE: group.paymentDate,
+    DUEDATE: '',
+  } as unknown as EntryRawDataModel;
 }
 
 /** Helper for callers that hold lookups keyed by invoice number. */

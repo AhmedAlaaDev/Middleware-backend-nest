@@ -17,7 +17,10 @@ import {
   PostCashBatchToDFOCommand,
   PostCashBatchToDFOResult,
 } from '@/modules/cash/commands';
-import { splitCashInJournals } from '@/modules/cash/handlers/split-cash-in-journals';
+import {
+  CASH_IN_MAX_LINES_PER_JOURNAL,
+  splitCashInJournals,
+} from '@/modules/cash/handlers/split-cash-in-journals';
 import {
   collectMasJournalLiveChecks,
   getMasJournalBlockers,
@@ -67,7 +70,11 @@ import {
   CashJournalRoutingService,
   CashTargetProcessor,
 } from '@/modules/cash/services/cash-journal-routing.service';
-import { invoiceReviewFlowOfBatch } from '@/modules/cash/yard-invoice/yard-invoice-flow';
+import {
+  invoiceReviewFlowOfBatch,
+  InvoiceSettlementRule,
+  isShiplinkCrossCurrencyEnabled,
+} from '@/modules/cash/yard-invoice/yard-invoice-flow';
 import {
   YardBatchRowSnapshot,
   YardInvoicePostingRecheck,
@@ -109,12 +116,6 @@ export class PostCashBatchToDFOHandler implements ICommandHandler<
   PostCashBatchToDFOResult
 > {
   private readonly logger = new Logger(PostCashBatchToDFOHandler.name);
-  /**
-   * Largest Cash In journal posted as one job group. A group is stored as one
-   * MongoDB document, and MongoDB refuses a document over 16 MB, so a larger journal
-   * is split. Project rule: at most 1,000 lines per batch.
-   */
-  private static readonly CASH_IN_MAX_LINES_PER_JOURNAL = 1000;
   private readonly testingModeEnabled = process.env.NODE_ENV === 'development';
   private readonly testingModeMaxLines = 10;
 
@@ -141,8 +142,14 @@ export class PostCashBatchToDFOHandler implements ICommandHandler<
       // MAS Revenue uses the GL route. Every other cash batch keeps the paths below.
       return this.postMasRevenueBatch(batchId, batch.company);
     }
-    if (invoiceReviewFlowOfBatch(batch) && this.yardRecheck) {
-      await this.ensureYardBatchMatchesD365(batchId, batch.company);
+    const reviewFlow = invoiceReviewFlowOfBatch(batch);
+    if (reviewFlow && this.yardRecheck) {
+      await this.ensureYardBatchMatchesD365(
+        batchId,
+        batch.company,
+        reviewFlow.settlementRule,
+        reviewFlow.flow === 'SHIPLINK' && isShiplinkCrossCurrencyEnabled(),
+      );
     }
     if (
       batch.entryProcessorType ===
@@ -163,10 +170,7 @@ export class PostCashBatchToDFOHandler implements ICommandHandler<
 
     const { journals, positions } =
       cashDirection === 'in'
-        ? splitCashInJournals(
-            journalGroups,
-            PostCashBatchToDFOHandler.CASH_IN_MAX_LINES_PER_JOURNAL,
-          )
+        ? splitCashInJournals(journalGroups, CASH_IN_MAX_LINES_PER_JOURNAL)
         : { journals: journalGroups, positions: [] };
 
     const postingCurrencies = await this.loadCompanyCurrencies(batch.company);
@@ -190,6 +194,11 @@ export class PostCashBatchToDFOHandler implements ICommandHandler<
       if (positions.length > 0) {
         await this.dataBatchService.updateEnhancedRecordPositionsAsync(
           positions,
+        );
+        // Batches stored before the split was counted at upload show the old number.
+        await this.dataBatchService.updateExpectedGroupCountAsync(
+          batchId,
+          journals.size,
         );
       }
       return await this.enqueuePostingJob(batchId, batch.company, {
@@ -507,6 +516,8 @@ export class PostCashBatchToDFOHandler implements ICommandHandler<
   private async ensureYardBatchMatchesD365(
     batchId: string,
     company: string,
+    settlementRule: InvoiceSettlementRule,
+    crossCurrencyEnabled: boolean,
   ): Promise<void> {
     const rows: YardBatchRowSnapshot[] = [];
     const lineByInvoice = new Map<string, number>();
@@ -521,7 +532,12 @@ export class PostCashBatchToDFOHandler implements ICommandHandler<
       lineByInvoice.set(row.invoiceNumber, lineNumber ?? rows.length + 1);
       rows.push(row);
     }
-    const problems = await this.yardRecheck!.recheck(company, rows);
+    const problems = await this.yardRecheck!.recheck(
+      company,
+      rows,
+      settlementRule,
+      crossCurrencyEnabled,
+    );
     if (problems.length > 0) {
       // Same shape as the other validation failures, so the post dialog lists each line.
       throw new BadRequestException({

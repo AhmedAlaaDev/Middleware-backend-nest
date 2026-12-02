@@ -11,6 +11,11 @@ import { EntryDimensionsModel } from '@/modules/entry-processor/models/entry-dim
 export class EntryDynDataModel extends DynDataModel {
   // SOURCE IDENTIFIERS
   SourceIds: string[] = [];
+  /**
+   * Rows of the uploaded workbook behind this line. Set only on lines with
+   * errors by uploads that consolidate rows (Yard / ShipLink).
+   */
+  UploadFileRows?: string[];
 
   // CORE IDENTIFIERS
   /** Data area id (e.g. company) */

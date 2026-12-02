@@ -119,6 +119,38 @@ describe('compareYardBatchRowToD365', () => {
   });
 });
 
+describe('compareYardBatchRowToD365: settlement rule', () => {
+  it('lets a ShipLink receipt above the open balance through, and keeps blocking it for Yard', () => {
+    expect(
+      compareYardBatchRowToD365(
+        row({ amount: 1371 }),
+        found() as never,
+        OK_OFFSET as never,
+        'SETTLE_AVAILABLE',
+      ),
+    ).toEqual([]);
+    expect(
+      compareYardBatchRowToD365(
+        row({ amount: 1371 }),
+        found() as never,
+        OK_OFFSET as never,
+        'EXACT',
+      ),
+    ).toEqual([expect.stringMatching(/exceeds the open balance/)]);
+  });
+
+  it('still blocks a ShipLink receipt whose invoice no longer resolves', () => {
+    expect(
+      compareYardBatchRowToD365(
+        row({ amount: 1371 }),
+        { status: 'CLOSED', message: 'closed' } as never,
+        OK_OFFSET as never,
+        'SETTLE_AVAILABLE',
+      ),
+    ).toEqual([expect.stringMatching(/no longer resolves \(CLOSED\)/)]);
+  });
+});
+
 describe('yardBatchRowFromStoredRecord', () => {
   it('reads the invoice and fields from the stored PascalCase names', () => {
     const { lineNumber, row } = yardBatchRowFromStoredRecord({
@@ -149,7 +181,8 @@ describe('yardBatchRowFromStoredRecord', () => {
 
   it('falls back to MarkedInvoice, then to the Yard receipt description', () => {
     expect(
-      yardBatchRowFromStoredRecord({ MarkedInvoice: 'INV-2' }).row.invoiceNumber,
+      yardBatchRowFromStoredRecord({ MarkedInvoice: 'INV-2' }).row
+        .invoiceNumber,
     ).toBe('INV-2');
     expect(
       yardBatchRowFromStoredRecord({ Description: 'Yard receipt INV-3' }).row

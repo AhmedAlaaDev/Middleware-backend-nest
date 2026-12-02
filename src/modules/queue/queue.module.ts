@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { IConfig, RedisConfig } from '@/config';
+import { YardInvoiceRateResolver } from '@/modules/cash/yard-invoice/yard-invoice-rate.resolver';
 import { YardInvoiceSettlementService } from '@/modules/cash/yard-invoice/yard-invoice-settlement.service';
 import { D365FOModule } from '@/modules/d365fo/d365fo.module';
 import { DataBatchModule } from '@/modules/data-batch/data-batch.module';
@@ -106,6 +107,7 @@ const queueServices = [
     ...strategies,
     ...queueServices,
     YardInvoiceSettlementService,
+    YardInvoiceRateResolver,
   ],
   controllers: [AdminQueuesController],
   exports: [QueueService, QueueJobStoreService, BatchPostingControlService],

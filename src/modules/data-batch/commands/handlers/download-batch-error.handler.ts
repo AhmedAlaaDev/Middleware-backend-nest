@@ -4,6 +4,11 @@ import { ICommandHandler, CommandHandler } from '@nestjs/cqrs';
 import { DownloadBatchErrorCommand } from '@/modules/data-batch/commands/download-batch-error.command';
 import { IDataBatchError } from '@/modules/data-batch/interfaces/data-batch-error.interface';
 import { DataBatchService } from '@/modules/data-batch/services/data-batch.service';
+import {
+  buildUploadFileRowErrorRows,
+  hasUploadFileRows,
+  UPLOAD_FILE_ROW_ERROR_HEADERS,
+} from '@/modules/data-batch/services/upload-file-row-error-report';
 import { ExcelService } from '@/modules/excel/excel.service';
 import {
   isCustodySettlementSkipError,
@@ -27,22 +32,23 @@ export class DownloadBatchErrorHandler implements ICommandHandler<DownloadBatchE
     const cursor = await this.db.getErrorsStream(batchId);
     const errorsStream = this.cursorToAsyncIterable(cursor);
 
-    // First pass: check if there are any errors
-    let hasErrors = false;
-    let errorCount = 0;
-    for await (const _error of errorsStream) {
-      hasErrors = true;
-      errorCount++;
-      if (errorCount === 1) break; // Just need to know if at least one exists
+    // First pass: the first error tells whether any exist and which report fits
+    let firstError: IDataBatchError | undefined;
+    for await (const error of errorsStream) {
+      firstError = error;
+      break;
     }
 
-    if (!hasErrors) {
+    if (!firstError) {
       throw new NotFoundException('No errors found for this batch');
     }
 
     // Second pass: stream all errors to Excel
     const cursor2 = await this.db.getErrorsStream(batchId);
     const errorsStream2 = this.cursorToAsyncIterable(cursor2);
+    if (hasUploadFileRows(firstError)) {
+      return this.writeUploadFileRowReport(batchId, errorsStream2);
+    }
     const rowsStream = this.transformErrorsToRows(errorsStream2);
 
     // Pre-define headers for Excel. Custody Settlement skip rows add source
@@ -73,6 +79,27 @@ export class DownloadBatchErrorHandler implements ICommandHandler<DownloadBatchE
 
     this.logger.log('Excel file for errors generated successfully.');
     return filePath;
+  }
+
+  /** Errors listed by the rows of the uploaded file, in file order. */
+  private async writeUploadFileRowReport(
+    batchId: string,
+    errorsStream: AsyncIterable<IDataBatchError>,
+  ): Promise<string> {
+    const errors: IDataBatchError[] = [];
+    for await (const error of errorsStream) errors.push(error);
+    const rows = buildUploadFileRowErrorRows(errors);
+
+    async function* stream() {
+      await Promise.resolve();
+      yield* rows;
+    }
+
+    return this.excelService.writeObjectsToTempFileStream(
+      stream(),
+      `batch-${batchId}-errors`,
+      UPLOAD_FILE_ROW_ERROR_HEADERS,
+    );
   }
 
   /**
@@ -119,8 +146,7 @@ export class DownloadBatchErrorHandler implements ICommandHandler<DownloadBatchE
         ? toCustodySettlementSkipExcelRow(enhancedData)
         : undefined;
       yield {
-        UniqueId:
-          skip?.UniqueId || error.sourceRecordIds?.join(', ') || '',
+        UniqueId: skip?.UniqueId || error.sourceRecordIds?.join(', ') || '',
         'Excel LINENUMBER': skip?.['Excel LINENUMBER'] || '',
         JournalBatchNumber: skip?.JournalBatchNumber || '',
         'D365 LineNumber': skip?.['D365 LineNumber'] || '',

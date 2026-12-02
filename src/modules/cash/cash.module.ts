@@ -40,6 +40,7 @@ import {
   MongoYardInvoiceJobStore,
 } from '@/modules/cash/yard-invoice/yard-invoice-job.store';
 import { YardInvoicePostingRecheck } from '@/modules/cash/yard-invoice/yard-invoice-posting-recheck';
+import { YardInvoiceRateResolver } from '@/modules/cash/yard-invoice/yard-invoice-rate.resolver';
 import { YardInvoicePreviewService } from '@/modules/cash/yard-invoice/yard-invoice-preview.service';
 import { YardInvoiceSubmitService } from '@/modules/cash/yard-invoice/yard-invoice-submit.service';
 import {
@@ -96,6 +97,7 @@ const CommandHandlers = [
     YardInvoiceEnrichmentService,
     YardInvoiceAccountResolver,
     YardInvoicePostingRecheck,
+    YardInvoiceRateResolver,
     YardInvoicePreviewService,
     { provide: YardInvoiceJobStore, useClass: MongoYardInvoiceJobStore },
     YardInvoiceSubmitService,

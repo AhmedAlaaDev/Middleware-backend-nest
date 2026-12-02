@@ -6,6 +6,7 @@ import {
   YardOffsetAccountResolution,
 } from './yard-invoice-account.resolver';
 import { parseDecimalToMicro } from './yard-invoice-decimal';
+import { InvoiceSettlementRule } from './yard-invoice-flow';
 import { YardInvoiceEnrichmentService } from './yard-invoice-enrichment.service';
 import { YardInvoiceLookupResult } from './yard-invoice-lookup.types';
 import { YARD_INVOICE_BALANCE_TOLERANCE_MAJOR } from './yard-invoice.constants';
@@ -67,6 +68,8 @@ export function compareYardBatchRowToD365(
   row: YardBatchRowSnapshot,
   lookup: YardInvoiceLookupResult | undefined,
   offset: YardOffsetAccountResolution | undefined,
+  settlementRule: InvoiceSettlementRule = 'EXACT',
+  crossCurrencyEnabled = false,
 ): string[] {
   const invoice = row.invoiceNumber;
   if (!lookup || lookup.status !== 'FOUND') {
@@ -104,7 +107,23 @@ export function compareYardBatchRowToD365(
       `${invoice}: offset account ${row.offsetAccount} is no longer valid (${offset?.status ?? 'missing'})`,
     );
   }
-  if (metadata.openBalance !== null) {
+  if (settlementRule === 'SETTLE_AVAILABLE') {
+    // Any amount may be applied (up to the open balance at settlement), but the
+    // invoice must still have something open and the currency pair must still be
+    // allowed. A closed invoice already fails the lookup.
+    const paymentCurrency = row.currencyCode.trim().toUpperCase();
+    if (
+      paymentCurrency !== metadata.currencyCode.trim().toUpperCase() &&
+      !crossCurrencyEnabled
+    ) {
+      problems.push(
+        `${invoice}: payment currency ${paymentCurrency} differs from invoice currency ${metadata.currencyCode}; receipts in another currency are not enabled`,
+      );
+    }
+    if (metadata.openBalance !== null && metadata.openBalance <= 0n) {
+      problems.push(`${invoice}: nothing is open on the invoice in D365`);
+    }
+  } else if (metadata.openBalance !== null) {
     const tolerance = parseDecimalToMicro(
       String(YARD_INVOICE_BALANCE_TOLERANCE_MAJOR),
     );
@@ -127,6 +146,8 @@ export class YardInvoicePostingRecheck {
   public async recheck(
     company: string,
     rows: YardBatchRowSnapshot[],
+    settlementRule: InvoiceSettlementRule = 'EXACT',
+    crossCurrencyEnabled = false,
   ): Promise<string[]> {
     if (rows.length === 0) return [];
     const lookups = await this.enrichment.resolveInvoices(
@@ -145,6 +166,8 @@ export class YardInvoicePostingRecheck {
         row,
         lookups.get(row.invoiceNumber),
         offsets.get(offsetRequestKey(requests[index])),
+        settlementRule,
+        crossCurrencyEnabled,
       ),
     );
   }
